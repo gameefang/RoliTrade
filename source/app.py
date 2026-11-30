@@ -11,11 +11,14 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
+
+import requests
 
 import accounts
 import cloud
@@ -33,6 +36,7 @@ PORT = 8765
 TOKEN = secrets.token_urlsafe(24)
 release = None  # a newer RoliTrade from the server, checked once at startup (see main)
 ui_state = None  # data/ui_state.json: {tour_done}, set up in main
+in_browser = False  # the UI is in a browser tab (no window of its own), so the page needs its own Quit button
 THUMB_RETRY_SECONDS = 600
 bot = None
 
@@ -281,11 +285,13 @@ def page(title, active, body, msg=""):
             msg = ui_state.data.pop("notice", "")
         ui_state.save()
     flash = f'<div class="flash">{e(msg)}</div>' if msg else ""
+    quit_button = post_form("/quit", "Quit", "ghost sm", confirm="Quit RoliTrade? Any running accounts stop.",
+                            title="Stops RoliTrade (closing this tab doesn't)") if in_browser else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>RoliTrade · {e(title)}</title><link rel="icon" href="{FAVICON}"><style>{CSS}{tour.CSS}</style>{tour.HEAD}</head><body>'
             f'<header class="topbar"><div class="brand"><div class="logo">{LOGO}</div>RoliTrade'
             f'<span class="ver">v{config.VERSION}</span></div><nav class="tabs-main">{nav}</nav>'
-            f'<div class="run">{pill}{control}<button class="ghost helpbtn" id="tour-help" title="Show me around">?</button></div></header>'
+            f'<div class="run">{pill}{control}{quit_button}<button class="ghost helpbtn" id="tour-help" title="Show me around">?</button></div></header>'
             f'<main>{flash}{body}</main>{tour.html(TOKEN, ui_state.data)}</body></html>')
 
 
@@ -1115,11 +1121,14 @@ def save_settings(form):
         if field.endswith(".k"):
             section, key = json.loads(spec[0])
             values[(section, key)] = form.get(field[:-2], [""])[-1]  # a ticked switch sends False then True
+    st = config.Settings()
+    before = {f: st.raw(*f) for f in values if st.p.has_option(*f)}
     config.save_values(values)
     try:
         engine.Rules(config.Settings())
     except (ValueError, KeyError) as err:
-        return f"Saved, but the bot will refuse to run until this is fixed: {err}"
+        config.save_values(before)  # a running bot re-reads the file every cycle and would stop on a bad value
+        return f"Not saved, fix this first: {err}"
     return "Settings saved."
 
 
@@ -1147,7 +1156,8 @@ def import_settings(text):
     odd = [f"{k} trades go as low as {lo:+g}%" for k, (lo, _) in rules.bands.items()
            if lo < (-10 if k == "upgrade" else 0)]
     warn = f" Check Trade rules first: {'; '.join(odd)}, which loses value." if odd else ""
-    return (f"Imported {n} settings. Your webhook, auto-accept and Robux settings are unchanged.{warn}")
+    return (f"Imported {n} settings. Your webhook, auto-accept and Robux settings, never-trade list, blocked users "
+            f"and items to trade away first are unchanged.{warn}")
 
 
 def set_custom_value(item, value):
@@ -1176,7 +1186,10 @@ def set_custom_value(item, value):
 
 def save_cookie(cookie):
     """Check a cookie with Roblox and save the account. (ok, message)."""
-    cookie = cookie.strip().strip('"').strip()
+    cookie = "".join(cookie.split()).strip('"\'')   # no spaces or line breaks from the copy
+    for prefix in (".ROBLOSECURITY=", "ROBLOSECURITY="):
+        if cookie.startswith(prefix):
+            cookie = cookie[len(prefix):].strip('"\'')
     if not cookie:
         return False, "Paste a cookie first."
     try:
@@ -1185,6 +1198,10 @@ def save_cookie(cookie):
         elig = client.can_trade()
     except RobloxError as err:
         return False, f"Roblox rejected that cookie: {err}"
+    except requests.RequestException:
+        return False, "Couldn't reach Roblox. Check your internet connection and try again."
+    except ValueError:  # not something that can be sent as a cookie at all (never echoed: it holds the cookie)
+        return False, "That doesn't look like a Roblox cookie."
     accounts.upsert(me["id"], me["name"], cookie)
     note = "" if elig.get("canTrade") else f" Warning: Roblox says it can't trade right now ({elig.get('tradeEligibility')})."
     return True, f"Added {me['name']}.{note}"
@@ -1218,7 +1235,8 @@ def save_secret(user_id, secret):
             f"authenticator app right now, it's the right secret.")
 
 
-BACKED_UP = {"/settings", "/settings/reset", "/settings/import", "/custom/set", "/custom/remove"}
+# (not a reset or an import: those would replace a good cloud backup before you've looked at the result)
+BACKED_UP = {"/settings", "/custom/set", "/custom/remove"}
 
 
 def post_action(path, form):
@@ -1229,6 +1247,9 @@ def post_action(path, form):
         return back, bot.start("inbound" if one("mode") == "inbound" else "trade")
     if path == "/bot/stop":
         return back, bot.stop()
+    if path == "/quit":
+        threading.Thread(target=_quit, daemon=True).start()
+        return "/", "RoliTrade is shutting down. You can close this tab."
     if path == "/open/data":
         os.startfile(config.ROOT)  # the folder with config.cfg, data/ and logs/
         return "/", ""
@@ -1319,6 +1340,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._host_ok():
             return self._send("Bad host", "text/plain", 403)
+        try:
+            self._get()
+        except Exception as err:
+            log.exception("Couldn't show a page")
+            if urlparse(self.path).path.startswith("/api/"):
+                return self._send("{}", "application/json", 500)
+            self._send(f'''<!doctype html><meta charset="utf-8"><title>RoliTrade</title>
+<body style="font:16px/1.5 system-ui;background:#0d0f14;color:#e8edf2;max-width:640px;margin:60px auto;padding:0 20px">
+<h2>RoliTrade couldn't show this page</h2><p>{e(err.__class__.__name__)}: {e(err)}</p>
+<p>If this started after changing a setting or editing config.cfg, resetting your settings fixes it
+(your current file is kept as config.cfg.bak). Your accounts and trade history are not touched.</p>
+<form method="post" action="/settings/reset"><input type="hidden" name="t" value="{TOKEN}">
+<button style="font:inherit;padding:10px 18px;border-radius:10px;border:0;cursor:pointer">Reset settings to defaults</button></form>
+<p><a href="/" style="color:#3ee6a8">Try again</a> · details are in logs\\rolitrade.log</p>''', status=500)
+
+    def _get(self):
         url = urlparse(self.path)
         q = parse_qs(url.query)
         if url.path == "/api/state":
@@ -1373,8 +1410,78 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def _fatal(text):
+    """Tell the user why RoliTrade can't start (there's no console window), then exit."""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "RoliTrade", 0x10)
+    except Exception:
+        pass
+    raise SystemExit(text)
+
+
+_instance = None  # the mutex that marks this folder's RoliTrade as running
+
+
+def _preflight():
+    """Checks before anything is written: not run from inside a zip, the folder can be written to, and no other
+    RoliTrade is already running from this folder (two would double-send and overwrite each other's files)."""
+    global _instance
+    low = config.ROOT.lower()
+    if getattr(sys, "frozen", False) and any(mark in low for mark in (".zip\\", "\\7zo", "\\rar$", "\\temp1_")):
+        _fatal("RoliTrade is running from inside a zip file, so nothing it saves would be kept.\n\n"
+               "Extract RoliTrade.exe to a folder of its own first (for example Documents\\RoliTrade), then start it from there.")
+    try:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        probe = os.path.join(config.DATA_DIR, ".write-test")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+    except OSError:
+        _fatal(f"RoliTrade can't save files in this folder:\n{config.ROOT}\n\n"
+               "Move RoliTrade.exe to a folder of your own (for example Documents\\RoliTrade), not Program Files.")
+    import ctypes
+    import hashlib
+    kernel = ctypes.windll.kernel32
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    name = "RoliTrade-" + hashlib.sha256(low.encode()).hexdigest()[:24]
+    _instance = kernel.CreateMutexW(None, False, name)
+    # a copy that's restarting itself (an update) still holds it for a few seconds: wait for that, then give up
+    if _instance and kernel.WaitForSingleObject(_instance, 25000) not in (0, 0x80):
+        _fatal("RoliTrade is already running from this folder.\n\nLook for its window on the taskbar. "
+               "If you just closed it, give it a few seconds to finish and try again.")
+
+
+def _has_webview2():
+    """Whether the Edge WebView2 runtime is installed (without it pywebview falls back to an Internet Explorer
+    window, which can't show the UI)."""
+    import winreg
+    key = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive, path in ((winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\" + key),
+                       (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + key), (winreg.HKEY_CURRENT_USER, "Software\\" + key)):
+        try:
+            with winreg.OpenKey(hive, path) as k:
+                if winreg.QueryValueEx(k, "pv")[0] not in ("", "0.0.0.0"):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _quit():
+    """Quit from the page's own button (browser-tab mode): stop every account, let them finish, exit."""
+    bot.stop()
+    for t in bot.threads:
+        t.join(timeout=15)
+    log.info("Shutting down.")
+    logging.shutdown()
+    os._exit(0)
+
+
 def main():
-    global bot, ui_state
+    global bot, ui_state, in_browser
+    _preflight()
     setup_logging()
     if config.CODE_ZIP:
         log.info(f"Running code update {config.VERSION} (RoliTrade.exe {config.EXE_VERSION}).")
@@ -1395,6 +1502,7 @@ def main():
     threading.Thread(target=cloudsync.sync_at_start, args=(bot.activity,), daemon=True).start()
     updater.start(log)
     if not _open_window(url):
+        in_browser = True
         log.info(f"RoliTrade UI at {url} (Ctrl+C to quit)")
         webbrowser.open(url)
         try:
@@ -1419,6 +1527,7 @@ def restart_app(notice):
     log.warning(f"Restarting RoliTrade: {notice}")
     logging.shutdown()
     subprocess.Popen(config.RELAUNCH, cwd=config.ROOT, close_fds=True,
+                     env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},  # a fresh copy, not a child of this one
                      creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
     os._exit(0)
 
@@ -1432,6 +1541,9 @@ def _open_window(url):
     """Show the UI in RoliTrade's own window until it's closed. False if this PC can't (no Edge WebView2
     runtime, which Windows 10/11 normally has), in which case a browser tab is used instead."""
     try:
+        if not _has_webview2():
+            log.warning("The Edge WebView2 runtime isn't installed, so RoliTrade opens in your browser instead.")
+            return False
         import webview
         webview.create_window("RoliTrade", url, width=1320, height=860, min_size=(960, 640),
                               background_color="#0d0f14", confirm_close=True)

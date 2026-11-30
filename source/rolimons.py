@@ -1,6 +1,5 @@
 """Rolimons public API: item values, player info, recent trade ads. Data from rolimons.com.
 Your custom values (data/custom_values.json) replace Rolimons' value for the items you set them on."""
-import json
 import os
 import threading
 import time
@@ -8,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import requests
 
-from config import DATA_DIR
+from config import DATA_DIR, load_json, save_json
 
 ITEMS_URL = "https://api.rolimons.com/items/v2/itemdetails"
 PLAYER_URL = "https://api.rolimons.com/players/v1/playerinfo/{}"
@@ -59,18 +58,18 @@ class Rolimons:
     def __init__(self):
         self.s = requests.Session()
         self._raw, self._items_at = {}, 0.0  # as Rolimons lists them
+        self._fetched_at = 0.0               # when Rolimons last answered with item data
         self._items = None                   # _raw with your custom values applied; None = rebuild
         self._lock = threading.Lock()
         self._last_player_call = 0.0
         self._busy_until = 0.0   # Rolimons said 429: no player lookups until then
-        self._players = {}
-        if os.path.exists(PLAYER_CACHE_PATH):
-            with open(PLAYER_CACHE_PATH, encoding="utf8") as f:
-                self._players = json.load(f)
-        self._custom = {}  # {asset_id: your value}
-        if os.path.exists(CUSTOM_VALUES_PATH):
-            with open(CUSTOM_VALUES_PATH, encoding="utf8") as f:
-                self._custom = json.load(f)
+        self._players = load_json(PLAYER_CACHE_PATH, {})
+        self._custom = load_json(CUSTOM_VALUES_PATH, {})  # {asset_id: your value}
+
+    def age(self):
+        """Seconds since Rolimons last answered with item values (they're kept and reused while it's unreachable)."""
+        with self._lock:
+            return time.time() - self._fetched_at
 
     def items(self):
         """{asset_id: Item} with your custom values applied, refreshed at most every 2 minutes. The same dict
@@ -81,9 +80,13 @@ class Rolimons:
                     r = self.s.get(ITEMS_URL, timeout=30)
                     r.raise_for_status()
                     raw = r.json()["items"]
-                except (requests.RequestException, ValueError, KeyError):
+                    if not isinstance(raw, dict) or not raw:
+                        raise ValueError("no items")
+                except (requests.RequestException, ValueError, KeyError, TypeError) as e:
                     if not self._raw:
-                        raise
+                        if isinstance(e, requests.RequestException):
+                            raise
+                        raise requests.ConnectionError("Rolimons sent no item data") from e
                     self._items_at = time.time() - ITEMS_REFRESH_SECONDS + 30  # keep the last values, retry in 30s
                 else:
                     # [name, acronym, rap, value, default_value, demand, trend, projected, hyped, rare, ...]
@@ -91,7 +94,7 @@ class Rolimons:
                         aid: Item(aid, v[0], v[2], v[3], v[5], v[6], v[7] == 1, v[9] == 1, acronym=v[1] or "", hyped=v[8] == 1)
                         for aid, v in raw.items()
                     }
-                    self._items_at = time.time()
+                    self._items_at = self._fetched_at = time.time()
                     self._items = None
             if self._items is None:
                 self._items = dict(self._raw)
@@ -117,11 +120,7 @@ class Rolimons:
                 self._custom.pop(str(asset_id), None)
             else:
                 self._custom[str(asset_id)] = value
-            os.makedirs(DATA_DIR, exist_ok=True)
-            tmp = CUSTOM_VALUES_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf8") as f:
-                json.dump(self._custom, f)
-            os.replace(tmp, CUSTOM_VALUES_PATH)
+            save_json(CUSTOM_VALUES_PATH, self._custom)
             self._items = None
 
     def player(self, user_id):
@@ -160,11 +159,7 @@ class Rolimons:
             # entries past PLAYER_CACHE_SECONDS are never used again (player() refetches them), so drop them
             cutoff = time.time() - PLAYER_CACHE_SECONDS
             self._players = {u: info for u, info in self._players.items() if info.get("_at", 0) >= cutoff}
-            os.makedirs(DATA_DIR, exist_ok=True)
-            tmp = PLAYER_CACHE_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf8") as f:
-                json.dump(self._players, f)
-            os.replace(tmp, PLAYER_CACHE_PATH)
+            save_json(PLAYER_CACHE_PATH, self._players)
 
     def post_trade_ad(self, roli_verification, player_id, offer_ids, request_ids, tags):
         """Post a trade ad as this player. 'posted', 'cooldown' (Rolimons' 15-minute wait isn't over),

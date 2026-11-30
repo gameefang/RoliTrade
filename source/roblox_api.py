@@ -79,7 +79,7 @@ class RobloxClient:
         self.name = None
         self.code_source = code_source
 
-    def _request(self, method, url, retry_429=True, **kw):
+    def _request(self, method, url, retry_429=True, retry_5xx=True, **kw):
         solved = False
         for attempt in range(6):
             r = self.s.request(method, url, timeout=30, **kw)
@@ -96,7 +96,7 @@ class RobloxClient:
                 raise VerificationRequired(f"Roblox asked for '{ctype}' verification on {method} {url}")
             if r.status_code == 429 and not retry_429:
                 raise RateLimited(f"{method} {url} -> 429: {r.text[:300]}")
-            if r.status_code == 429 or r.status_code >= 500:
+            if r.status_code == 429 or (r.status_code >= 500 and retry_5xx):
                 time.sleep(min(60, 5 * 2 ** attempt))
                 continue
             if r.status_code == 401:
@@ -185,14 +185,16 @@ class RobloxClient:
 
     def send_trade(self, their_user_id, give_ciids, get_ciids, give_robux=0, get_robux=0):
         body = self._trade_body(their_user_id, give_ciids, get_ciids, give_robux, get_robux)
-        # No 429 retry: on send it usually means the 24h trade cap, which waiting a minute won't fix.
-        return self._request("POST", "https://trades.roblox.com/v2/trades/send", retry_429=False, json=body)["tradeId"]
+        # No 429 retry: on send it usually means the 24h trade cap, which waiting a minute won't fix. No retry after
+        # a server error either: Roblox may have made the trade before failing, and a retry would send it twice.
+        return self._request("POST", "https://trades.roblox.com/v2/trades/send", retry_429=False, retry_5xx=False,
+                             json=body)["tradeId"]
 
     def counter_trade(self, trade_id, their_user_id, give_ciids, get_ciids, give_robux=0, get_robux=0):
         """Replace an inbound trade with our own offer. Counts toward the daily send cap like a send."""
         body = self._trade_body(their_user_id, give_ciids, get_ciids, give_robux, get_robux)
         return self._request("POST", f"https://trades.roblox.com/v2/trades/{trade_id}/counter",
-                             retry_429=False, json=body)["tradeId"]
+                             retry_429=False, retry_5xx=False, json=body)["tradeId"]
 
     def trade_list(self, kind):
         """Newest page (up to 100) of 'inbound' | 'outbound' | 'completed' | 'inactive' trades:
@@ -236,7 +238,7 @@ class RobloxClient:
 
     def accept_trade(self, trade_id):
         """Accept an inbound trade."""
-        self._request("POST", f"https://trades.roblox.com/v1/trades/{trade_id}/accept", retry_429=False)
+        self._request("POST", f"https://trades.roblox.com/v1/trades/{trade_id}/accept", retry_429=False, retry_5xx=False)
 
     def decline_trade(self, trade_id):
         """Decline an inbound or cancel one of our outbounds."""

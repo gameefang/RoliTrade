@@ -2,10 +2,9 @@
 import base64
 import ctypes
 import ctypes.wintypes as wt
-import json
 import os
 
-from config import DATA_DIR
+from config import DATA_DIR, load_json, save_json
 
 ACCOUNTS_PATH = os.path.join(DATA_DIR, "accounts.json")
 
@@ -40,18 +39,11 @@ def unprotect(token: str) -> str:
 
 def load():
     """[{user_id, name, enabled, cookie_enc, secret_enc?, roli_enc?}]"""
-    if not os.path.exists(ACCOUNTS_PATH):
-        return []
-    with open(ACCOUNTS_PATH, encoding="utf8") as f:
-        return json.load(f)
+    return load_json(ACCOUNTS_PATH, [])
 
 
 def save(accounts):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = ACCOUNTS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump(accounts, f, indent=1)
-    os.replace(tmp, ACCOUNTS_PATH)
+    save_json(ACCOUNTS_PATH, accounts, indent=1)
 
 
 def upsert(user_id, name, cookie):

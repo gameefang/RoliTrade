@@ -5,10 +5,13 @@ config.cfg holds your values. HELP has the plain-English help for every setting.
 """
 import configparser
 import io
+import json
+import math
 import os
 import re
 import shutil
 import sys
+import time
 
 if "__compiled__" in globals():
     # Nuitka-built exe: your files live beside RoliTrade.exe (sys.argv[0]); the bundled files are unpacked
@@ -33,7 +36,7 @@ else:
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
     RELAUNCH = [sys.executable, os.path.join(SOURCE, "app.py")]
 # RELAUNCH: the command that starts RoliTrade again (used to restart it onto a downloaded code update)
-VERSION = "1.3.0"  # this code's version (code updates raise it without a new exe)
+VERSION = "1.3.1"  # this code's version (code updates raise it without a new exe)
 EXE_VERSION = os.environ.get("ROLITRADE_EXE_VERSION", VERSION)  # the exe's, set by launcher.py
 CODE_ZIP = os.environ.get("ROLITRADE_CODE_ZIP")  # the code update in use, if any: its own defaults schema wins
 # A "new RoliTrade.exe is out" notice is only shown when its download link is on GitHub (the notice itself isn't signed).
@@ -371,14 +374,61 @@ def _new_parser():
     return p
 
 
+_defaults = None
+
+
 def defaults_text():
-    """config_defaults.cfg: from the code update in use (it may add settings), else the copy built into the exe."""
-    if CODE_ZIP:
-        import zipfile
-        with zipfile.ZipFile(CODE_ZIP) as z:
-            return z.read("config_defaults.cfg").decode("utf8")
-    with open(DEFAULTS_PATH, encoding="utf8") as f:
-        return f.read()
+    """config_defaults.cfg: from the code update in use (it may add settings), else the copy built into the exe.
+    Read once: a newer update downloaded while running replaces the zip on disk, and its settings belong to its
+    code, not to the code that's running."""
+    global _defaults
+    if _defaults is None:
+        if CODE_ZIP:
+            import zipfile
+            with zipfile.ZipFile(CODE_ZIP) as z:
+                _defaults = z.read("config_defaults.cfg").decode("utf8")
+        else:
+            with open(DEFAULTS_PATH, encoding="utf8") as f:
+                _defaults = f.read()
+    return _defaults
+
+
+def load_json(path, default):
+    """The JSON in a data file, or `default` if there's no file. A file that can't be read (cut off by a power
+    loss, say) is set aside as <name>.bad and `default` is used, so one damaged file never stops RoliTrade starting."""
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, encoding="utf8") as f:
+            data = json.load(f)
+        if type(data) is not type(default):
+            raise ValueError("unexpected content")
+        return data
+    except (OSError, ValueError):
+        try:
+            os.replace(path, path + ".bad")
+        except OSError:
+            pass
+        return default
+
+
+def save_json(path, data, indent=None):
+    """Write a data file safely: to a temporary file, flushed to disk, then swapped in. If something (antivirus,
+    a sync app) has the file open for a moment, the swap is tried again."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf8") as f:
+        json.dump(data, f, indent=indent)
+        f.flush()
+        os.fsync(f.fileno())
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.2 * (attempt + 1))
 
 
 def load_schema():
@@ -419,7 +469,17 @@ class Settings:
         self.p = _new_parser()
         self.p.read_string(defaults_text())
         if os.path.exists(CONFIG_PATH):
-            self.p.read(CONFIG_PATH, encoding="utf8")
+            try:
+                self.p.read(CONFIG_PATH, encoding="utf-8-sig")
+            except (configparser.Error, UnicodeDecodeError):
+                # a hand-edited file that can't be read at all: set it aside and start from the defaults,
+                # rather than leaving RoliTrade unable to show any page
+                self.p = _new_parser()
+                self.p.read_string(defaults_text())
+                try:
+                    os.replace(CONFIG_PATH, CONFIG_PATH + ".bad")
+                except OSError:
+                    pass
 
     def raw(self, section, key):
         if not self.p.has_option(section, key):
@@ -437,9 +497,12 @@ class Settings:
         if v == "":
             return None
         try:
-            return float(v)
+            x = float(v)
         except ValueError:
             raise ValueError(f"[{section}] {key} must be a number, got {v!r}")
+        if not math.isfinite(x) or abs(x) > 1e15:
+            raise ValueError(f"[{section}] {key} must be an ordinary number, got {v!r}")
+        return x
 
     def float(self, section, key):
         v = self.opt_float(section, key)
@@ -482,8 +545,10 @@ def save_values(values):
 # they are when settings are imported or restored.
 PERSONAL = {("Discord alerts", "webhook url")}
 # Settings an imported file (someone else's) never changes: each could give items or Robux away without you
-# looking, so you set them yourself. Restoring your own cloud backup does change them.
-IMPORT_KEEP = {("Auto-accept", "auto accept trades"), ("Auto-accept", "accept upgrade min"),
+# looking (or is a list about your own items), so you set them yourself. Restoring your own cloud backup does change them.
+IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away first"),
+               ("Who to trade with", "blocked user ids"),   # lists about your own items and the people you avoid
+               ("Auto-accept", "auto accept trades"), ("Auto-accept", "accept upgrade min"),
                ("Auto-accept", "accept upgrade max"), ("Auto-accept", "accept downgrade min"),
                ("Auto-accept", "accept downgrade max"), ("Auto-accept", "max accepts per day"),
                ("Trading", "flat offer robux"), ("Auto-counter", "counter robux inbounds")}

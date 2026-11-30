@@ -1,14 +1,13 @@
 """Who owns the items the bot may ask for: each item's owner list (newest copies first), read by the RoliTrade
 server and cached in data/owner_cache.json. Picking traders by what they already hold means nearly everyone
 checked has a trade that fits, instead of reading the inventories of random owners of one item."""
-import json
 import os
 import threading
 import time
 
 import requests
 
-from config import DATA_DIR
+from config import DATA_DIR, load_json, save_json
 
 CACHE_PATH = os.path.join(DATA_DIR, "owner_cache.json")
 DROP_SECONDS = 7 * 86400     # lists of items not asked for in this long are dropped from the cache
@@ -19,10 +18,7 @@ class OwnerIndex:
         self.log = log
         self._lock = threading.Lock()
         # {asset id: {"at": when the server read it, "owners": [user id], "held": [when each got it, 0 = unknown]}}
-        self._lists = {}
-        if os.path.exists(CACHE_PATH):
-            with open(CACHE_PATH, encoding="utf8") as f:
-                self._lists = json.load(f)
+        self._lists = load_json(CACHE_PATH, {})
 
     def sync(self, cloud, asset_ids):
         """Fetch the server's lists of these items that are newer than the cached ones, and save the cache.
@@ -36,6 +32,8 @@ class OwnerIndex:
             self.log.warning(f"Couldn't reach the RoliTrade server for owner lists ({e.__class__.__name__}); "
                              f"using the saved ones.")
             return
+        if not lists:
+            return  # nothing new: the cache file (tens of MB) isn't rewritten
         with self._lock:
             self._lists.update(lists)
         self.save()
@@ -56,8 +54,4 @@ class OwnerIndex:
         with self._lock:
             now = time.time()
             self._lists = {a: e for a, e in self._lists.items() if now - e["at"] < DROP_SECONDS}
-            os.makedirs(DATA_DIR, exist_ok=True)
-            tmp = CACHE_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf8") as f:
-                json.dump(self._lists, f)
-            os.replace(tmp, CACHE_PATH)
+            save_json(CACHE_PATH, self._lists)

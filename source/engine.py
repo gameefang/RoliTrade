@@ -115,6 +115,8 @@ class Rules:
         self.offload_first = st.ids(T, "items to trade away first")
         cap = st.opt_float(T, "premium daily trade cap")
         self.daily_cap = 100 if cap is None else int(cap)   # 0 = no cap of our own; Roblox still refuses past its limit
+        if self.daily_cap < 0:
+            raise ValueError(f"[{T}] premium daily trade cap can't be negative (0 = no cap)")
         self.scanned_expiry_days = st.float(T, "scanned users expiry days")
         self.recontact_accepters = st.bool(T, "recontact accepters")
         self.accepter_recontact_days = st.float(T, "accepter recontact days")

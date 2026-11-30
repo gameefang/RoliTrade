@@ -75,22 +75,24 @@ class BrowserLogin:
             proc = subprocess.Popen([exe, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
                                      *BROWSER_ARGS, url])
             ws = _connect(port, proc)
-            tried, deadline = None, time.time() + TIMEOUT_SECONDS
+            tried, tried_at, problem, deadline = None, 0.0, "", time.time() + TIMEOUT_SECONDS
             while time.time() < deadline:
                 if proc.poll() is not None:
-                    raise _Failed("The sign-in window was closed before you finished logging in.")
+                    raise _Failed("The sign-in window was closed before you finished logging in." + problem)
                 try:
                     cookie = _cookie(ws, *cookie_spec)
                 except (websocket.WebSocketException, OSError):
-                    raise _Failed("The sign-in window was closed before you finished logging in.")
-                if cookie and cookie != tried:
-                    tried = cookie
+                    raise _Failed("The sign-in window was closed before you finished logging in." + problem)
+                # a login that couldn't be saved is tried again every 20 seconds (Roblox may just have been busy)
+                if cookie and (cookie != tried or time.time() - tried_at > 20):
+                    tried, tried_at = cookie, time.time()
                     ok, message = on_cookie(cookie)
                     if ok:
                         self._finish("done", message)
                         return
+                    problem = f" (The login couldn't be saved: {message})"
                 time.sleep(POLL_SECONDS)
-            raise _Failed("Sign-in timed out after 10 minutes. Try again.")
+            raise _Failed("Sign-in timed out after 10 minutes. Try again." + problem)
         except _Failed as e:
             self._finish("failed", str(e))
         except Exception as e:

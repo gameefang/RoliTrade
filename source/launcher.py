@@ -18,7 +18,7 @@ import zipfile
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-EXE_VERSION = "1.3.0"  # this exe's version; a code update may require a newer one ("min_exe")
+EXE_VERSION = "1.3.1"  # this exe's version; a code update may require a newer one ("min_exe")
 PUBLIC_KEY = "D9vRvvaEv13MSpGgj2danYsCzbA9ajc+Bjy88MNzu+A="  # base64 of the raw 32-byte Ed25519 public key that signs code updates
 STARTUP_GRACE_SECONDS = 60          # an update that crashes RoliTrade within this long after starting is set aside
 
@@ -121,6 +121,7 @@ def _drop_update(zip_path):
 
 def main():
     os.environ["ROLITRADE_EXE_VERSION"] = EXE_VERSION
+    os.environ.pop("ROLITRADE_CODE_ZIP", None)  # a restarted copy inherits the old one's environment
     found = usable_update() if PUBLIC_KEY != "REPLACED_BY_KEYGEN" else None
     version = None
     if found:
@@ -143,7 +144,8 @@ def main():
         # the update broke RoliTrade while starting: set it aside and start again on the built-in code
         mark_bad(version, traceback.format_exc())
         subprocess.Popen([sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)],
-                         cwd=_root(), close_fds=True)
+                         cwd=_root(), close_fds=True,
+                         env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})  # a fresh copy, not a child of this one
         raise
 
 

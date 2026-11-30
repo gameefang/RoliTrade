@@ -57,6 +57,7 @@ class SalesChecker:
         self.log = log
         self._lock = threading.Lock()
         self._data = {}      # asset id -> (fetched at, (lowest listing, [(ts, price, volume)]) or None)
+        self._failed = set()  # asset ids whose last sales lookup failed (their verdict is a guess)
 
     def check(self, client, item, rules, small=False):
         """Verdict for one Rolimons Item, looking its sales up if needed. Unknown (lookup failed) counts as clean.
@@ -64,6 +65,11 @@ class SalesChecker:
         if item.projected:
             return Verdict(projected="Rolimons marks it projected")
         return self._judge(item, rules, self._sales(client, item.asset_id), small)
+
+    def unknown(self, item):
+        """Whether this item's last sales lookup failed, so check() could only call it clean by default."""
+        with self._lock:
+            return item.asset_id in self._failed
 
     def cached(self, item, rules, small=False):
         """Verdict from sales already loaded (never makes a request), or None if this item's sales aren't loaded."""
@@ -162,7 +168,10 @@ class SalesChecker:
             result = (best, client.sale_history(cid)) if cid else None
         except RobloxError as e:
             self.log.warning(f"Couldn't load sales for item {asset_id} (treated as clean): {e}")
+            with self._lock:
+                self._failed.add(asset_id)
             return None
         with self._lock:
             self._data[asset_id] = (time.time(), result)
+            self._failed.discard(asset_id)
         return result

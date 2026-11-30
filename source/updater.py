@@ -8,8 +8,6 @@ import os
 import sys
 import threading
 
-import requests
-
 import cloud
 import config
 
@@ -70,7 +68,7 @@ def run(log, stop):
     while True:
         try:
             check(log)
-        except (requests.RequestException, ValueError, KeyError, OSError) as e:
+        except Exception as e:  # whatever goes wrong, the next check still runs
             log.info(f"Update check skipped ({e.__class__.__name__}).")
         if stop.wait(CHECK_SECONDS):
             return

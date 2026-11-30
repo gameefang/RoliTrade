@@ -19,7 +19,7 @@ import cloudsync
 import engine
 import tradecard
 import twostep
-from config import DATA_DIR, ROOT, Settings
+from config import DATA_DIR, ROOT, Settings, load_json, save_json
 from owners import OwnerIndex
 from roblox_api import RateLimited, RobloxBusy, RobloxClient, RobloxError, VerificationRequired
 from rolimons import Busy, Rolimons
@@ -32,6 +32,8 @@ NO_FIT_SECONDS = 24 * 3600   # someone checked with no trade that fits is passed
 IDLE_SECONDS = 120           # wait when a cycle found nobody to trade
 CAP_RETRY_SECONDS = 3600     # wait after Roblox refuses a send or counter with 429
 INBOUND_POLL_SECONDS = 60    # how often inbound and completed trades are checked
+STALE_VALUES_SECONDS = 1200  # Rolimons unreachable this long: nothing is sent, countered, accepted or cancelled on old values
+COUNTER_GAP_SECONDS = 1800   # the same person is never countered twice within this long (two bots would loop)
 INVENTORY_REFRESH_SECONDS = 600  # mid-cycle, re-read your inventory and settings at least this often
 AD_DAILY_CAP = 50               # trade ads per account per 24 hours (Rolimons allows about 55)
 VALUE_WATCH_SECONDS = 600       # how often your items' Rolimons values are compared with the last check
@@ -125,18 +127,14 @@ class JsonStore:
     def __init__(self, name, default):
         self.path = os.path.join(DATA_DIR, name)
         self.lock = threading.RLock()
-        self.data = default
-        if os.path.exists(self.path):
-            with open(self.path, encoding="utf8") as f:
-                self.data = json.load(f)
+        self.data = load_json(self.path, default)
 
     def save(self):
         with self.lock:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf8") as f:
-                json.dump(self.data, f)
-            os.replace(tmp, self.path)
+            try:
+                save_json(self.path, self.data)
+            except OSError as e:  # disk full, folder gone read-only...: keep trading, the next save tries again
+                log.warning(f"Couldn't save {os.path.basename(self.path)} ({e}).")
 
 
 class Bot:
@@ -187,6 +185,7 @@ class Bot:
         except (ValueError, KeyError) as e:
             return f"Fix this setting first: {e}"
         self.stop_event.clear()
+        self._run = {}  # {account name: {"sent": trades sent this run, "requested": Counter of items asked for}}
         own_ids = {str(a["user_id"]) for a in accounts.load()}
         parts = [("inbound", self._inbound_loop)]
         if mode == "trade":
@@ -252,9 +251,22 @@ class Bot:
     def _run_part(self, acc, part, loop, own_ids):
         name = acc["name"]
         try:
-            client = RobloxClient(accounts.cookie_of(acc), self._code_source(acc, part))
-            client.login()
-            elig = client.can_trade()
+            try:
+                cookie = accounts.cookie_of(acc)
+            except OSError:
+                self._set(name, "Stopped: this account's saved login can't be read here (it was saved on another PC or "
+                                "Windows user). Sign in again on the Accounts page.", part)
+                return
+            client = RobloxClient(cookie, self._code_source(acc, part))
+            elig = None
+            while elig is None:
+                try:
+                    client.login()
+                    elig = client.can_trade()
+                except (requests.RequestException, RobloxBusy) as e:
+                    self._set(name, f"Couldn't reach Roblox to log in ({e.__class__.__name__}), retrying in 1 min.", part)
+                    if self.stop_event.wait(60):
+                        return
             if not elig.get("canTrade"):
                 self._set(name, f"Roblox says this account can't trade ({elig.get('tradeEligibility')}). Stopped.", part)
                 return
@@ -267,6 +279,13 @@ class Bot:
                     self.stop_event.wait(60)
                 except RobloxBusy:
                     self._set(name, "Roblox isn't answering (server errors or rate limits), retrying in 5 min.", part)
+                    self.stop_event.wait(300)
+                except VerificationRequired:
+                    raise
+                except RobloxError as e:
+                    if e.status is None or e.status == 401:  # a dead cookie or an account that can't trade: stop
+                        raise
+                    self._set(name, f"Roblox refused a request ({e}). Trying again in 5 min.", part)
                     self.stop_event.wait(300)
         except VerificationRequired as e:
             self._set(name, f"Stopped: {e} Add the account's authenticator secret on the Accounts page "
@@ -319,7 +338,8 @@ class Bot:
 
     def _trade_loop(self, client, name, own_ids):
         uid = client.user_id
-        sent_run, requested = 0, Counter()
+        run = self._run.setdefault(name, {"sent": 0, "requested": Counter()})  # kept across network retries
+        sent_run, requested = run["sent"], run["requested"]
         while not self.stop_event.is_set():
             rules = engine.Rules(Settings())  # re-read each cycle so saved settings apply
             if sent_run >= rules.max_per_run:
@@ -328,6 +348,8 @@ class Bot:
             if not self._wait_for_daily_cap(name, uid, rules):
                 return
             items = self.rolimons.items()
+            if self._values_stale(name, "trading"):
+                continue
             offers, n_offer = self._offers(client, rules, items)
             if not offers:
                 self._set(name, "No tradable items to offer (all on hold, NFT, or not on Rolimons). Retrying in 10 min.")
@@ -386,12 +408,18 @@ class Bot:
                     continue
                 stats["sent a trade"] += 1
                 sent_run += 1
+                run["sent"] = sent_run
                 sent_cycle += 1
                 for a in trade.get.asset_ids:
                     requested[a] += 1
                 if rules.daily_cap and len(self.sent_this_window(uid)) >= rules.daily_cap:
                     break
                 self.stop_event.wait(rules.send_delay)
+            # entries past their expiry are never looked at again: drop them so the file and memory don't grow for ever
+            cutoff, now = time.time() - rules.scanned_expiry_days * DAY, time.time()
+            with self.scanned.lock:
+                self.scanned.data = {u: ts for u, ts in self.scanned.data.items() if ts > cutoff}
+            self._no_fit = {u: ts for u, ts in self._no_fit.items() if now - ts < NO_FIT_SECONDS}
             self.scanned.save()
             self.rolimons.save_cache()
             log.info(f"[{name}] Cycle finished: {sum(stats.values())}/{total} traders checked, {sent_cycle} sent "
@@ -399,6 +427,28 @@ class Bot:
             if sent_cycle == 0 and not self.stop_event.is_set():
                 self._set(name, f"No trades this cycle (sent {sent_run} this run). Looking again in {IDLE_SECONDS // 60} min.")
                 self.stop_event.wait(IDLE_SECONDS)
+
+    def _values_stale(self, name, part):
+        """True (after waiting a minute) while Rolimons has been unreachable for STALE_VALUES_SECONDS: trading on
+        values that old could send, accept or cancel the wrong trades."""
+        age = self.rolimons.age()
+        if age < STALE_VALUES_SECONDS:
+            return False
+        self._status(name, f"Rolimons hasn't answered for {int(age // 60)} minutes, so item values may be out of date. "
+                           f"Paused until it's back.", part)
+        self.stop_event.wait(60)
+        return True
+
+    def _trade_details(self, client, name, trade_id):
+        """A trade's details, or None if Roblox wouldn't give them (the trade just ended, say): that one trade is
+        skipped instead of stopping the account. An outage (RobloxBusy) still goes up to be waited out."""
+        try:
+            return client.trade(trade_id)
+        except (VerificationRequired, RobloxBusy):
+            raise
+        except RobloxError as e:
+            log.warning(f"[{name}] Couldn't read trade {trade_id}: {e}")
+            return None
 
     def _wait_for_daily_cap(self, name, uid, rules):
         """Block until the account is under its daily cap. False if stopped while waiting."""
@@ -719,6 +769,7 @@ class Bot:
             with self._shared_lock:  # keep them for next time
                 self._player_reports = dict(list({**report, **self._player_reports}.items())[:MAX_PLAYER_REPORTS])
             return {}
+        found = {u: i for u, i in found.items() if _sane_shared(i)} if isinstance(found, dict) else {}
         with self._shared_lock:
             self._shared.update(found)
             if len(self._shared) > 50000:  # keep memory in check over a long run
@@ -797,18 +848,20 @@ class Bot:
 
     def _inbound_loop(self, client, name, own_ids):
         """Background work: completed-trade alerts, inbound alerts and counters, the outbound canceller."""
-        countered = {}  # {their user id: [counter timestamps]}, this session only
         last_outbound_check = last_value_check = last_sweep = 0.0
         while not self.stop_event.is_set():
             rules = engine.Rules(Settings())
             cache = _PollCache(self, client, rules)
+            self.rolimons.items()
+            if self._values_stale(name, "inbound"):
+                continue
             if time.time() - last_value_check >= VALUE_WATCH_SECONDS:
                 self._check_values(client, name, rules, cache)
                 last_value_check = time.time()
             if rules.post_ads and time.time() >= self._next_ad.get(name, 0):
                 self._post_ad(client, name, rules, cache)
             self._check_completed(client, name, rules)
-            open_inbounds = self._check_inbounds(client, name, rules, countered, cache)
+            open_inbounds = self._check_inbounds(client, name, rules, own_ids, cache)
             if (rules.decline_missing and open_inbounds is not None
                     and time.time() - last_sweep >= MISSING_SWEEP_SECONDS):
                 self._sweep_missing(client, name, rules, cache, open_inbounds)
@@ -909,7 +962,7 @@ class Bot:
         """Forget which inbounds were already handled or alerted, so all open ones get checked again."""
         with self.seen.lock:
             for acct in self.seen.data.values():
-                acct.pop("inbound", None)
+                acct["inbound"] = []
                 acct.pop("notified", None)
                 acct.pop("checked", None)
         self.seen.save()
@@ -925,14 +978,19 @@ class Bot:
             known = acct.get("completed")
             # first ever check: remember what's already there instead of alerting on old history
             new = [] if known is None else [r for r in rows if r["id"] not in set(known)]
-            acct["completed"] = list(dict.fromkeys([r["id"] for r in rows] + (known or [])))[:500]
-        self.seen.save()
+            if known is None:
+                acct["completed"] = [r["id"] for r in rows][:500]
+        if known is None:
+            self.seen.save()
         items = self.rolimons.items() if new else {}
         with self.activity.lock:
             ours = {s["trade_id"] for s in self.activity.data if s["account_id"] == client.user_id and s["type"] in SENDS}
         accepted = []  # people who accepted a trade this bot sent (or countered with), for Accept Radar
         for r in reversed(new):
-            d = client.trade(r["id"])
+            d = self._trade_details(client, name, r["id"])
+            if d is None:
+                self._mark(client, "completed", r["id"])
+                continue
             mine, theirs = _pairs(d["mine"]["items"], items), _pairs(d["theirs"]["items"], items)
             rec = self._record("completed", client, name, d["id"], d["partner_id"], d["partner_name"], mine, theirs,
                                engine.evaluate(mine, theirs), d["mine"]["robux"], d["theirs"]["robux"])
@@ -941,18 +999,28 @@ class Bot:
                 _notify(rules.webhook, "Trade accepted", 0x18794E, rec)
             if rec["trade_id"] in ours:
                 accepted.append(rec["partner_id"])
+            # marked known only once it's recorded: a timeout above means it's picked up again on the next poll
+            self._mark(client, "completed", r["id"])
         if new:
             cloudsync.push_history(self.activity)
         if accepted and rules.smart_targeting:
             self._refresh_radar(rules, report=accepted)
 
-    def _check_inbounds(self, client, name, rules, countered, cache):
+    def _check_inbounds(self, client, name, rules, own_ids, cache):
         """Alerts, auto-accepts, counters and missing-item declines for new inbounds. Returns the open inbounds."""
         rows = client.trade_list("inbound")
         with self.seen.lock:
             acct = self._seen(client)
+            first_run = acct.get("inbound") is None
+            if first_run:  # inbounds already open before RoliTrade ever ran here are yours to answer
+                acct["inbound"] = [r["id"] for r in rows][:1000]
             handled, notified = set(acct.get("inbound", [])), set(acct.get("notified", []))
             checked = set(acct.get("checked", []))  # alert already decided, only the counter is pending
+        if first_run:
+            self.seen.save()
+            if rows:
+                self._set(name, f"{len(rows)} inbound(s) were already open before RoliTrade first ran on this account: "
+                                f"left for you. 'Recheck inbounds' on the Dashboard has the bot go through them.", "inbound")
         todo = [r for r in reversed(rows) if r["id"] not in handled]  # oldest first
         text = f"Watching inbounds: {len(rows)} open, {len(todo)} new. Counters {'on' if rules.counter else 'off'}."
         if todo or time.time() - self._inbound_logged.get(name, 0) >= INBOUND_LOG_SECONDS:
@@ -969,7 +1037,14 @@ class Bot:
             if capped and r["id"] in checked:
                 waiting += 1
                 continue
-            d = client.trade(r["id"])
+            d = self._trade_details(client, name, r["id"])
+            if d is None:
+                continue  # looked at again on the next poll, if it's still open
+            if str(d["partner_id"]) in own_ids or str(d["partner_id"]) in rules.blocked:
+                log.info(f"[{name}] Leaving {d['partner_name']}'s inbound alone: "
+                         f"{'your own account' if str(d['partner_id']) in own_ids else 'on your blocked list'}.")
+                self._mark(client, "inbound", d["id"])
+                continue
             self._inbound_details.setdefault(name, {})[d["id"]] = d
             mine, theirs = _pairs(d["mine"]["items"], cache.items), _pairs(d["theirs"]["items"], cache.items)
             ev = engine.evaluate(mine, theirs)
@@ -996,7 +1071,7 @@ class Bot:
             if good and rules.auto_accept and not held_back and self._accept(client, name, d, ev, mine, theirs):
                 self._mark(client, "inbound", d["id"])
                 continue
-            if capped or self._maybe_counter(client, name, rules, d, good, countered, cache, their_now) == "capped":
+            if capped or self._maybe_counter(client, name, rules, d, good, ev, cache, their_now) == "capped":
                 if not capped:
                     self._counter_retry_at[name] = time.time() + CAP_RETRY_SECONDS
                 capped = True  # left unhandled so the counter is retried once Roblox allows it again
@@ -1045,7 +1120,10 @@ class Bot:
                 return
             d = known.get(r["id"])
             if d is None:
-                d = known[r["id"]] = client.trade(r["id"])
+                d = self._trade_details(client, name, r["id"])
+                if d is None:
+                    continue
+                known[r["id"]] = d
             missing = self._missing_mine(d, cache)
             if missing and self._decline_missing(client, name, d, cache, missing):
                 declined += 1
@@ -1102,6 +1180,8 @@ class Bot:
         else:
             why = next((f"{it.name}: {v.reason}" for _, it in theirs
                         if (v := self.sales.check(client, it, rules)).bad), None)
+            if not why:
+                why = next((f"{it.name}'s recent sales couldn't be checked" for _, it in theirs if self.sales.unknown(it)), None)
         if not why:
             cutoff = time.time() - DAY
             with self.activity.lock:
@@ -1128,7 +1208,7 @@ class Bot:
         self._set(name, f"Auto-accepted {who}'s inbound: {ev[0]} {ev[1]:+.1f}%.", "inbound")
         return True
 
-    def _maybe_counter(self, client, name, rules, d, good, countered, cache, their_now):
+    def _maybe_counter(self, client, name, rules, d, good, ev, cache, their_now):
         """Counter one inbound if the settings allow. Returns 'capped' when Roblox refused it with a rate limit.
         Counters don't count toward the bot's own daily cap, only trades sent from scratch do."""
         who = d["partner_name"]
@@ -1137,13 +1217,23 @@ class Bot:
         if (d["mine"]["robux"] or d["theirs"]["robux"]) and not rules.counter_robux_inbounds:
             log.info(f"[{name}] Not countering {who}: the inbound has Robux.")
             return None
+        if ev is not None and ev[1] > rules.good_bands[ev[0]][1]:
+            log.info(f"[{name}] Not countering {who}: {ev[0]} {ev[1]:+.1f}% is above your good-inbound range, "
+                     f"so it's left for you to look at.")
+            return None
         # a counter is our own fresh offer: their Robux is never carried over, only items
         their_id = d["partner_id"]
-        if rules.counter_reset_hours > 0:
-            cutoff = time.time() - rules.counter_reset_hours * 3600
-            countered[their_id] = [t for t in countered.get(their_id, []) if t > cutoff]
-        if rules.max_counters_per_user and len(countered.get(their_id, [])) >= rules.max_counters_per_user:
+        # counted from the activity record, so the limit survives restarts and network retries
+        now = time.time()
+        cutoff = now - (rules.counter_reset_hours * 3600 if rules.counter_reset_hours > 0 else 30 * DAY)
+        with self.activity.lock:
+            mine = [s["ts"] for s in self.activity.data if s["type"] == "counter" and s["account_id"] == client.user_id
+                    and str(s["partner_id"]) == str(their_id) and s["ts"] > cutoff]
+        if rules.max_counters_per_user and len(mine) >= rules.max_counters_per_user:
             log.info(f"[{name}] Not countering {who}: already countered {rules.max_counters_per_user} time(s).")
+            return None
+        if mine and now - max(mine) < COUNTER_GAP_SECONDS:
+            log.info(f"[{name}] Not countering {who}: countered them {int((now - max(mine)) // 60)} min ago.")
             return None
         if not cache.offers:
             log.info(f"[{name}] Not countering {who}: nothing of yours can be offered.")
@@ -1172,7 +1262,6 @@ class Bot:
         except RobloxError as e:
             log.warning(f"[{name}] Counter to {who} failed: {e}")
             return None
-        countered.setdefault(their_id, []).append(time.time())
         rec = self._record("counter", client, name, trade_id, their_id, who, t.give.pairs, t.get.pairs,
                            (t.kind, t.gain_pct), give_robux=rules.flat_robux)
         self._set(name, f"Countered {who}: {_names(rec['give'])} for {_names(rec['get'])} ({t.gain_pct:+.1f}%)", "inbound")
@@ -1192,12 +1281,14 @@ class Bot:
         for r in rows:
             if self.stop_event.is_set():
                 return
-            d = client.trade(r["id"])
+            d = self._trade_details(client, name, r["id"])
+            if d is None:
+                continue
             mine, theirs = _pairs(d["mine"]["items"], cache.items), _pairs(d["theirs"]["items"], cache.items)
             ev = engine.evaluate(mine, theirs)
             reason = None
             gone = [i["name"] for i in d["mine"]["items"] if i["ciid"] not in held]
-            if rules.cancel_not_owned and gone:
+            if rules.cancel_not_owned and gone and held:  # an empty inventory is a bad read, not everything gone
                 reason = f"you no longer own {', '.join(gone)}"
             elif ev is not None:
                 rap_sum = sum(it.rap for _, it in mine + theirs)
@@ -1317,6 +1408,15 @@ def _ad_kinds(rules, ad):
     mine = {"upgrade": "downgrade", "downgrade": "upgrade"}
     kinds = tuple(mine[tag] for tag in mine if tag in ad["tags"] and mine[tag] in rules.kinds)
     return kinds if len(kinds) == 1 else None
+
+
+def _sane_shared(info):
+    """Whether trader info from the server has usable numbers (anyone can report to the server)."""
+    def ok(x, top):
+        return x is None or (isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x <= top)
+    soon = time.time() + DAY
+    return (isinstance(info, dict) and ok(info.get("last_online"), soon) and ok(info.get("rap"), 1e13)
+            and ok(info.get("at"), soon))
 
 
 def _idle_group(last_online, now):
