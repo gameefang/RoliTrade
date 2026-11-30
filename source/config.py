@@ -1,0 +1,529 @@
+"""Settings, read from config.cfg with config_defaults.cfg as fallback.
+
+config_defaults.cfg is the schema: every setting, its section, order and default.
+config.cfg holds your values. HELP has the plain-English help for every setting.
+"""
+import configparser
+import io
+import os
+import re
+import shutil
+import sys
+
+if "__compiled__" in globals():
+    # Nuitka-built exe: your files live beside RoliTrade.exe (sys.argv[0]); the bundled files are unpacked
+    # next to this module.
+    ROOT = os.path.dirname(os.path.abspath(sys.argv[0]))
+    DEFAULTS_PATH = os.path.join(os.path.dirname(__file__), "config_defaults.cfg")
+    SERVER_CA_PATH = os.path.join(os.path.dirname(__file__), "server_ca.crt")
+    RELAUNCH = [os.path.abspath(sys.argv[0])]
+elif getattr(sys, "frozen", False):
+    # PyInstaller-built exe: your files (config.cfg, data/, logs/) live beside RoliTrade.exe; the defaults
+    # schema and the RoliTrade server's certificate are bundled inside it (sys._MEIPASS is the exe's temporary unpack folder).
+    ROOT = os.path.dirname(sys.executable)
+    DEFAULTS_PATH = os.path.join(sys._MEIPASS, "config_defaults.cfg")
+    SERVER_CA_PATH = os.path.join(sys._MEIPASS, "server_ca.crt")
+    RELAUNCH = [sys.executable]
+else:
+    # Running the .py files: they live in source/, and your files are in the folder above it
+    # (the same ones RoliTrade.exe uses).
+    SOURCE = os.path.dirname(os.path.abspath(__file__))
+    ROOT = os.path.dirname(SOURCE)
+    DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
+    SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
+    RELAUNCH = [sys.executable, os.path.join(SOURCE, "app.py")]
+# RELAUNCH: the command that starts RoliTrade again (used to restart it onto a downloaded code update)
+VERSION = "1.3.0"  # this code's version (code updates raise it without a new exe)
+EXE_VERSION = os.environ.get("ROLITRADE_EXE_VERSION", VERSION)  # the exe's, set by launcher.py
+CODE_ZIP = os.environ.get("ROLITRADE_CODE_ZIP")  # the code update in use, if any: its own defaults schema wins
+# A "new RoliTrade.exe is out" notice is only shown when its download link is on GitHub (the notice itself isn't signed).
+RELEASES_URL = "https://github.com/"
+CONFIG_PATH = os.path.join(ROOT, "config.cfg")
+DATA_DIR = os.path.join(ROOT, "data")
+
+# Help shown on the Settings page, for every key in config_defaults.cfg.
+HELP = {
+    ("Trading", "min upgrade score percentage"): "Lowest value gain % allowed on an upgrade (you give more, smaller items for fewer, bigger ones). Negative = you overpay a little to upgrade.",
+    ("Trading", "max upgrade score percentage"): "Highest value gain % allowed on an upgrade.",
+    ("Trading", "min downgrade score percentage"): "Lowest value gain % required on a downgrade (you give fewer, bigger items for more, smaller ones).",
+    ("Trading", "max downgrade score percentage"): "Highest value gain % allowed on a downgrade. Higher asks are rarely accepted.",
+    ("Trading", "minimum rap gain"): "Their side's RAP minus yours must be at least this (can be negative).",
+    ("Trading", "maximum rap gain"): "Their side's RAP minus yours must be at most this. Blank = no limit.",
+    ("Trading", "trade mode"): "both = upgrades and downgrades, upgrade = upgrades only, downgrade = downgrades only.",
+    ("Trading", "minimum items on your side"): "Fewest items you give in one trade (with Trade types on both; the upgrade and downgrade counts under Advanced narrow it further).",
+    ("Trading", "maximum items on your side"): "Most items you give in one trade (max 4, with Trade types on both).",
+    ("Trading", "minimum items on their side"): "Fewest items you ask for in one trade (with Trade types on both; the upgrade and downgrade counts under Advanced narrow it further).",
+    ("Trading", "maximum items on their side"): "Most items you ask for in one trade (max 4, with Trade types on both).",
+    ("Trading", "upgrade minimum items on your side"): "Item counts for every upgrade (you give more items than you get), when upgrades are on. E.g. your side 3-4 and their side 1-2 allows only 3v1, 4v1, 3v2, 4v2.",
+    ("Trading", "upgrade maximum items on your side"): "Item counts for every upgrade (you give more items than you get), when upgrades are on. E.g. your side 3-4 and their side 1-2 allows only 3v1, 4v1, 3v2, 4v2.",
+    ("Trading", "upgrade minimum items on their side"): "Item counts for every upgrade (you give more items than you get), when upgrades are on. E.g. your side 3-4 and their side 1-2 allows only 3v1, 4v1, 3v2, 4v2.",
+    ("Trading", "upgrade maximum items on their side"): "Item counts for every upgrade (you give more items than you get), when upgrades are on. E.g. your side 3-4 and their side 1-2 allows only 3v1, 4v1, 3v2, 4v2.",
+    ("Trading", "downgrade minimum items on your side"): "Item counts for every downgrade (you give fewer items than you get), when downgrades are on. E.g. your side 1-2 and their side 3-4 allows only 1v3, 1v4, 2v3, 2v4.",
+    ("Trading", "downgrade maximum items on your side"): "Item counts for every downgrade (you give fewer items than you get), when downgrades are on. E.g. your side 1-2 and their side 3-4 allows only 1v3, 1v4, 2v3, 2v4.",
+    ("Trading", "downgrade minimum items on their side"): "Item counts for every downgrade (you give fewer items than you get), when downgrades are on. E.g. your side 1-2 and their side 3-4 allows only 1v3, 1v4, 2v3, 2v4.",
+    ("Trading", "downgrade maximum items on their side"): "Item counts for every downgrade (you give fewer items than you get), when downgrades are on. E.g. your side 1-2 and their side 3-4 allows only 1v3, 1v4, 2v3, 2v4.",
+    ("Trading", "enable strict centerpiece"): "Keep trades balanced around one main item: in a downgrade your biggest item must clearly outsize everything you get, and in an upgrade their biggest item must clearly outsize everything you give.",
+    ("Trading", "downgrade centerpiece pct"): "Downgrades: the biggest item you get may be at most this % of your biggest item (90 = at least 10% smaller). Stops '70k for 75k + two tiny items'.",
+    ("Trading", "upgrade centerpiece pct"): "Upgrades: your biggest item may be at most this % of the biggest item you get.",
+    ("Trading", "minimum rap sum of trade"): "Total RAP of both sides together must be at least this.",
+    ("Trading", "maximum rap sum of trade"): "Total RAP of both sides together must be at most this.",
+    ("Trading", "items to trade away first"): "Comma-separated asset IDs of your items to get rid of first. With each trader the bot looks for a trade giving one of these before using your other items. Everything else (bands, NFT) still applies.",
+    ("Trading", "flat offer robux"): "Robux added to your side of every trade sent. 0 = none. Not counted toward gain %.",
+    ("Trading", "max trades per run"): "Stop sending after this many trades in one run.",
+    ("Trading", "premium daily trade cap"): "Most trades sent in any 24 hours (Roblox's limit is 100).",
+    ("Trading", "scanned users expiry days"): "Someone sent a trade, or ruled out by the trader filters (not Premium, not verified, offline too long, RAP too high), isn't looked at again for this many days. Someone checked who had no trade that fits is looked at again after a day.",
+    ("Trading", "recontact accepters"): "People you've completed a trade with are checked again sooner (after 'Days before re-checking a partner' instead of 'Days before re-checking someone'), and are added to every search once that time has passed.",
+    ("Trading", "accepter recontact days"): "With 'Re-check past partners sooner' on: days before someone you've traded with is checked again.",
+    ("Trading", "trade send delay seconds"): "Wait this long between sent trades.",
+    ("Item types", "trade for rares"): "Allow asking for items Rolimons marks as rare.",
+    ("Item types", "trade for faces"): "Allow asking for faces.",
+    ("Item types", "trade for gears"): "Allow asking for gears.",
+    ("What to ask for", "nft"): "Not For Trade: comma-separated asset IDs of your items the bot must never offer.",
+    ("What to ask for", "nfr"): "Not For Receive: comma-separated asset IDs the bot must never ask for.",
+    ("What to ask for", "minimum valued item demand"): "Valued items you ask for need at least this Rolimons demand (0 terrible .. 4 amazing).",
+    ("What to ask for", "minimum valued portion in request"): "Share (0-1) of the requested value that must come from valued items, not RAP-only ones.",
+    ("What to ask for", "maximum rap of unvalued request item"): "Skip asking for RAP-only items above this RAP.",
+    ("What to ask for", "maximum rap of valued request item"): "Skip asking for valued items above this RAP.",
+    ("What to ask for", "include unvalued request items"): "Allow asking for RAP-only (unvalued) items.",
+    ("What to ask for", "include valued request items"): "Allow asking for valued items.",
+    ("What to ask for", "max value above rap pct"): "Skip asking for valued items whose Rolimons value is more than this % above their RAP.",
+    ("What to ask for", "maximum valued items in universe"): "Traders are found by reading who owns the items you may ask for. This many valued items (the most valuable that could fit a trade with your offers) have their owners read.",
+    ("What to ask for", "maximum unvalued items in universe"): "Same for RAP-only items: this many (the highest RAP that could fit) have their owners read.",
+    ("Item & trader minimums", "minimum value of item"): "Valued items you ask for must be worth at least this.",
+    ("Item & trader minimums", "minimum rap of item"): "RAP-only items you ask for must have at least this RAP.",
+    ("Item & trader minimums", "minimum trend of item"): "Skip items whose Rolimons trend is below this (0 lowering, 1 unstable, 2 stable, 3 raising, 4 fluctuating).",
+    ("Item & trader minimums", "verified filter"): "verified = only trade with users who have the Rolimons verified badge. any = everyone.",
+    ("Item & trader minimums", "max days since last online"): "Skip users not seen online (per Rolimons) within this many days.",
+    ("Who to trade with", "minimum total items"): "Skip users with fewer tradable limiteds than this.",
+    ("Who to trade with", "maximum user rap"): "Skip users whose total RAP is above this.",
+    ("Who to trade with", "blocked user ids"): "Comma-separated Roblox user IDs the bot never trades with.",
+    ("RAP sum tiers", "enable rap sum tiers"): "Use different upgrade/downgrade bands depending on the trade's total RAP (the table below). While this is on, the table's bands are used instead of the gain % in Profit per trade.",
+    ("Discord alerts", "webhook url"): "Discord webhook for alerts: accepted trades and good inbounds (never for trades the bot sends).",
+    ("Discord alerts", "notify good inbound"): "Alert when someone sends you a trade that counts as good (see 'What counts as a good inbound').",
+    ("Discord alerts", "ping everyone on good inbounds"): "Good-inbound alerts also ping @everyone in the channel, so you notice the best ones fast.",
+    ("Discord alerts", "notify value changes"): "Alert when one of your items changes Rolimons value or becomes (or stops being) projected. Checked every 10 minutes while the bot runs.",
+    ("Discord alerts", "notify completed trades"): "Alert when a trade completes (someone accepted, or you accepted theirs).",
+    ("Good inbound bands", "notifier upgrade min"): "An inbound upgrade (you give more items than you get) counts as good from this gain %.",
+    ("Good inbound bands", "notifier upgrade max"): "Upper end of that range. Blank = no upper limit.",
+    ("Good inbound bands", "notifier downgrade min"): "An inbound downgrade (you give fewer items than you get) counts as good from this gain %.",
+    ("Good inbound bands", "notifier downgrade max"): "Upper end of that range. Blank = no upper limit.",
+    ("Projected items", "minimum best price to rap ratio"): "An item counts as projected when its cheapest listing is below this share of its RAP (0.9 = 90%). Projected items are never asked for and never make an inbound 'good'. Blank or 0 = off.",
+    ("Projected items", "minimum recent sale ratio"): "An item also counts as projected when its usual sale price over the last 30 days is below this share of its RAP (0.8 = 80%). Blank or 0 = off.",
+    ("Projected items", "maximum recent price rise pct"): "A RAP-only item also counts as projected when its sale price over the last 2 days is this many percent above what it sold for before (20 = up 20%): a price being pushed up that Rolimons hasn't flagged yet. Blank or 0 = off.",
+    ("Auto-counter", "counter trades"): "Answer inbound trades that aren't good with a counter-offer built from your Trade rules bands.",
+    ("Auto-counter", "dont counter wins"): "Leave good inbounds alone (you get an alert and can accept them yourself) instead of countering.",
+    ("Auto-counter", "counter robux inbounds"): "Also counter inbounds that include Robux. The counter is your own offer, so it never carries their Robux (or asks for any). Off = leave those for you to review.",
+    ("What to ask for", "minimum daily sales of request item"): "Never ask for an item (valued or not) that sold fewer times per day than this over the last 30 days. Blank or 0 = off.",
+    ("What to ask for", "match daily sales to your items"): "Never ask for an item that sells fewer times per day (last 30 days) than the slowest-selling item you give in that trade. E.g. giving an item that sells 0.1/day lets the bot ask for anything selling 0.1/day or more.",
+    ("What to ask for", "highest daily sales to match"): "With 'Match sales speed to your items' on: never require more than this many sales/day, even when everything you give sells faster. Blank or 0 = no cap.",
+    ("What to ask for", "small item share pct"): "An item you ask for worth under this % of everything you get counts as a small part of the trade and is judged leniently: the two daily-sales checks above skip it, and its cheapest listing only has to clear 'Small items: min cheapest listing ÷ RAP'. Blank or 0 = judge every item fully.",
+    ("Projected items", "small item min best price to rap ratio"): "Like 'Min cheapest listing ÷ RAP', but for an item that's only a small part of the trade ('Small item share %'). Set it lower to be more lenient. Blank or 0 = off for small items.",
+    ("Outbound canceller", "enable outbound canceller"): "Regularly re-check your open outbound trades and cancel the ones below.",
+    ("Outbound canceller", "check outbound every minutes"): "How often open outbounds are re-checked.",
+    ("Outbound canceller", "cancel when item not owned"): "Cancel an outbound when you no longer own one of the items you offered.",
+    ("Outbound canceller", "cancel when item turns projected"): "Cancel an outbound when an item you asked for has become projected since it was sent (Rolimons flags it, or its sales say so under Projected items).",
+    ("Outbound canceller", "only cancel trades the bot sent"): "Only touch trades RoliTrade sent or countered. Off = also judge trades you sent by hand.",
+    ("Outbound canceller", "adaptive cancel floor"): "On = cancel when a trade's gain drops below the band you'd send it at, minus the leeway below. Off = use the fixed floors.",
+    ("Outbound canceller", "adaptive floor downgrade offset"): "Leeway for downgrades: cancel only once the gain is this many % below your downgrade minimum.",
+    ("Outbound canceller", "adaptive floor upgrade offset"): "Leeway for upgrades: cancel only once the gain is this many % below your upgrade minimum.",
+    ("Outbound canceller", "outbound cancel min downgrade pct"): "Fixed cancel floor for downgrades (only when 'Floor follows your bands' is off).",
+    ("Outbound canceller", "outbound cancel min upgrade pct"): "Fixed cancel floor for upgrades (only when 'Floor follows your bands' is off).",
+    ("Outbound canceller", "cancel cooldown seconds"): "Wait between cancels.",
+    ("Auto-counter", "max counters per user"): "Stop countering the same person after this many counters. 0 = no limit.",
+    ("Auto-counter", "counter reset hours"): "The per-person counter count resets after this many hours. 0 = never.",
+    ("Auto-accept", "auto accept trades"): "Accept inbound trades on their own when they land inside the accept bands below and pass every check: both sides still own their items, nothing you'd get is projected, possibly inflated or too slow-selling, you wouldn't give Robux or an NFT item. Accepted trades show up as completed (with the usual Discord alert).",
+    ("Auto-accept", "accept upgrade min"): "Accept an inbound upgrade (you give more items than you get) from this gain %.",
+    ("Auto-accept", "accept upgrade max"): "Upper end of that range. Blank = no upper limit.",
+    ("Auto-accept", "accept downgrade min"): "Accept an inbound downgrade (you give fewer items than you get) from this gain %.",
+    ("Auto-accept", "accept downgrade max"): "Upper end of that range. Blank = no upper limit.",
+    ("Auto-accept", "max accepts per day"): "Accept at most this many trades per account in any 24 hours. Past that, good inbounds are only alerted.",
+    ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
+    ("Trade ads", "minutes between ads"): "Wait this long between ads (Rolimons allows one every 15 minutes, and about 55 a day; the bot stops at 50).",
+    ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Blank = your 4 most valuable tradable items (NFT items are never offered).",
+    ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Items and tags together: at most 4.",
+    ("Trade ads", "ad request tags"): "What to ask for besides items, comma-separated: any, demand, rares, robux, upgrade, downgrade, rap, wishlist, projecteds, adds.",
+    ("Variety", "max same request item per run"): "Ask for the same item in at most this many trades per run.",
+    ("Who to trade with", "smart targeting"): "Accept Radar: traders who recently accepted a trade from any RoliTrade are checked first, before other owners of the items you'd ask for. To make this work, the Roblox user IDs of people who accept your bot's trades are shared with the RoliTrade server (nothing else about the trade). Off = nothing is shared and owners are checked in random order.",
+    ("Who to trade with", "skip owners holding items for days"): "Accept Radar: skip owners who got every item you'd ask them for longer ago than this many days: people who've sat on their items that long rarely trade them. Blank = don't skip anyone for this.",
+    ("Missing items", "decline inbounds missing items"): "Auto Sweep: decline inbound trades that ask for an item you no longer own, or offer one the sender no longer owns. Those trades can't go through anyway. Checked when an inbound arrives and every 10 minutes after.",
+    ("Variety", "balance upgrade downgrade"): "Only with Trade types on both. Balanced = with each trader, look first for whichever of upgrade or downgrade you've sent fewer of in the current daily-cap window (sending the other only if that one doesn't fit), and find traders for both evenly, so your big items get downgrades even when your small items make upgrades easy. Whichever fits best = take whichever fits best.",
+}
+for _n in range(1, 7):
+    for _k in ("top", "up min", "up max", "dn min", "dn max"):
+        HELP[("RAP sum tiers", f"tier {_n} {_k}")] = (
+            "Tier rows: 'top' is the highest total RAP the tier covers (blank = no top). "
+            "up/dn min/max are the upgrade/downgrade gain % bands for trades in that tier.")
+
+# Dropdowns for keys whose values are a fixed set: [(value, label)].
+OPTIONS = {
+    ("Trading", "trade mode"): [("both", "Upgrades and downgrades (recommended)"), ("upgrade", "Upgrades only"),
+                                ("downgrade", "Downgrades only")],
+    ("Item & trader minimums", "verified filter"): [("any", "Anyone"), ("verified", "Rolimons-verified only")],
+    ("Variety", "balance upgrade downgrade"): [("balanced", "Balanced (recommended)"), ("off", "Whichever fits best")],
+    ("What to ask for", "minimum valued item demand"): [("0", "Terrible (allow all)"), ("1", "Low"), ("2", "Normal"),
+                                                         ("3", "High"), ("4", "Amazing")],
+    ("Item & trader minimums", "minimum trend of item"): [("0", "Lowering (allow all)"), ("1", "Unstable"),
+                                                           ("2", "Stable"), ("3", "Raising"), ("4", "Fluctuating")],
+}
+
+# Short labels shown on the Settings page (the tier rows are labelled by their table instead).
+LABELS = {
+    ("Trading", "trade mode"): "Trade types",
+    ("Trading", "min upgrade score percentage"): "Min upgrade gain %",
+    ("Trading", "max upgrade score percentage"): "Max upgrade gain %",
+    ("Trading", "min downgrade score percentage"): "Min downgrade gain %",
+    ("Trading", "max downgrade score percentage"): "Max downgrade gain %",
+    ("Trading", "minimum rap gain"): "Min RAP gain",
+    ("Trading", "maximum rap gain"): "Max RAP gain",
+    ("Trading", "minimum items on your side"): "Min items you give",
+    ("Trading", "maximum items on your side"): "Max items you give",
+    ("Trading", "minimum items on their side"): "Min items you ask for",
+    ("Trading", "maximum items on their side"): "Max items you ask for",
+    ("Trading", "upgrade minimum items on your side"): "Upgrades: min items you give",
+    ("Trading", "upgrade maximum items on your side"): "Upgrades: max items you give",
+    ("Trading", "upgrade minimum items on their side"): "Upgrades: min items you ask for",
+    ("Trading", "upgrade maximum items on their side"): "Upgrades: max items you ask for",
+    ("Trading", "downgrade minimum items on your side"): "Downgrades: min items you give",
+    ("Trading", "downgrade maximum items on your side"): "Downgrades: max items you give",
+    ("Trading", "downgrade minimum items on their side"): "Downgrades: min items you ask for",
+    ("Trading", "downgrade maximum items on their side"): "Downgrades: max items you ask for",
+    ("Trading", "enable strict centerpiece"): "Keep one main item",
+    ("Trading", "downgrade centerpiece pct"): "Downgrade centerpiece %",
+    ("Trading", "upgrade centerpiece pct"): "Upgrade centerpiece %",
+    ("Trading", "minimum rap sum of trade"): "Min total RAP",
+    ("Trading", "maximum rap sum of trade"): "Max total RAP",
+    ("Trading", "flat offer robux"): "Robux added to offers",
+    ("Trading", "items to trade away first"): "Trade these away first",
+    ("Trading", "max trades per run"): "Max trades per run",
+    ("Trading", "premium daily trade cap"): "Daily send limit",
+    ("Trading", "scanned users expiry days"): "Days before re-checking someone",
+    ("Trading", "recontact accepters"): "Re-check past partners sooner",
+    ("Trading", "accepter recontact days"): "Days before re-checking a partner",
+    ("Trading", "trade send delay seconds"): "Seconds between trades",
+    ("Item types", "trade for rares"): "Ask for rares",
+    ("Item types", "trade for faces"): "Ask for faces",
+    ("Item types", "trade for gears"): "Ask for gears",
+    ("What to ask for", "nft"): "Never offer (NFT)",
+    ("What to ask for", "nfr"): "Never ask for (NFR)",
+    ("What to ask for", "minimum valued item demand"): "Min demand",
+    ("What to ask for", "minimum valued portion in request"): "Min valued share of request",
+    ("What to ask for", "maximum rap of unvalued request item"): "Max RAP of RAP-only items",
+    ("What to ask for", "maximum rap of valued request item"): "Max RAP of valued items",
+    ("What to ask for", "include unvalued request items"): "Ask for RAP-only items",
+    ("What to ask for", "include valued request items"): "Ask for valued items",
+    ("What to ask for", "max value above rap pct"): "Max value above RAP %",
+    ("What to ask for", "maximum valued items in universe"): "Valued items to find owners of",
+    ("What to ask for", "maximum unvalued items in universe"): "RAP-only items to find owners of",
+    ("What to ask for", "minimum daily sales of request item"): "Min sales per day",
+    ("What to ask for", "match daily sales to your items"): "Match sales speed to your items",
+    ("What to ask for", "highest daily sales to match"): "Sales speed to match, at most",
+    ("What to ask for", "small item share pct"): "Small item share %",
+    ("Item & trader minimums", "minimum value of item"): "Min item value",
+    ("Item & trader minimums", "minimum rap of item"): "Min RAP (RAP-only items)",
+    ("Item & trader minimums", "minimum trend of item"): "Min trend",
+    ("Item & trader minimums", "verified filter"): "Trade with",
+    ("Item & trader minimums", "max days since last online"): "Max days since online",
+    ("Who to trade with", "minimum total items"): "Min limiteds they own",
+    ("Who to trade with", "maximum user rap"): "Max trader RAP",
+    ("Who to trade with", "blocked user ids"): "Blocked user IDs",
+    ("Who to trade with", "smart targeting"): "Accept Radar",
+    ("Who to trade with", "skip owners holding items for days"): "Skip owners holding items longer than (days)",
+    ("Missing items", "decline inbounds missing items"): "Auto Sweep",
+    ("RAP sum tiers", "enable rap sum tiers"): "Use bands by trade size",
+    ("Discord alerts", "webhook url"): "Discord webhook URL",
+    ("Discord alerts", "notify good inbound"): "Alert on good inbounds",
+    ("Discord alerts", "notify completed trades"): "Alert on completed trades",
+    ("Discord alerts", "notify value changes"): "Alert when your items' values change",
+    ("Discord alerts", "ping everyone on good inbounds"): "Ping @everyone on good inbounds",
+    ("Good inbound bands", "notifier upgrade min"): "Upgrade gain % from",
+    ("Good inbound bands", "notifier upgrade max"): "Upgrade gain % up to",
+    ("Good inbound bands", "notifier downgrade min"): "Downgrade gain % from",
+    ("Good inbound bands", "notifier downgrade max"): "Downgrade gain % up to",
+    ("Projected items", "minimum best price to rap ratio"): "Min cheapest listing ÷ RAP",
+    ("Projected items", "minimum recent sale ratio"): "Min recent sales ÷ RAP",
+    ("Projected items", "small item min best price to rap ratio"): "Small items: min cheapest listing ÷ RAP",
+    ("Projected items", "maximum recent price rise pct"): "Max 2-day price rise % (RAP-only items)",
+    ("Auto-counter", "counter trades"): "Counter inbound trades",
+    ("Auto-counter", "dont counter wins"): "Leave good inbounds alone",
+    ("Auto-counter", "counter robux inbounds"): "Counter trades with Robux",
+    ("Auto-counter", "max counters per user"): "Max counters per person",
+    ("Auto-counter", "counter reset hours"): "Reset that count after (hours)",
+    ("Outbound canceller", "enable outbound canceller"): "Cancel bad outbounds",
+    ("Outbound canceller", "check outbound every minutes"): "Check every (minutes)",
+    ("Outbound canceller", "cancel when item not owned"): "Cancel if an offered item is gone",
+    ("Outbound canceller", "cancel when item turns projected"): "Cancel if an asked-for item turns projected",
+    ("Outbound canceller", "only cancel trades the bot sent"): "Only trades RoliTrade sent",
+    ("Outbound canceller", "adaptive cancel floor"): "Floor follows your bands",
+    ("Outbound canceller", "adaptive floor downgrade offset"): "Downgrade leeway %",
+    ("Outbound canceller", "adaptive floor upgrade offset"): "Upgrade leeway %",
+    ("Outbound canceller", "outbound cancel min downgrade pct"): "Fixed downgrade floor %",
+    ("Outbound canceller", "outbound cancel min upgrade pct"): "Fixed upgrade floor %",
+    ("Outbound canceller", "cancel cooldown seconds"): "Seconds between cancels",
+    ("Variety", "balance upgrade downgrade"): "Upgrade / downgrade balance",
+    ("Variety", "max same request item per run"): "Max trades asking for one item",
+    ("Auto-accept", "auto accept trades"): "Auto-accept good inbounds",
+    ("Auto-accept", "accept upgrade min"): "Upgrade gain % from",
+    ("Auto-accept", "accept upgrade max"): "Upgrade gain % up to",
+    ("Auto-accept", "accept downgrade min"): "Downgrade gain % from",
+    ("Auto-accept", "accept downgrade max"): "Downgrade gain % up to",
+    ("Auto-accept", "max accepts per day"): "Max accepts per day",
+    ("Trade ads", "post trade ads"): "Post trade ads",
+    ("Trade ads", "minutes between ads"): "Minutes between ads",
+    ("Trade ads", "ad offer item ids"): "Items to offer",
+    ("Trade ads", "ad request item ids"): "Items to ask for",
+    ("Trade ads", "ad request tags"): "Tags to ask for",
+}
+
+_T, _AC, _IT, _WA, _IM, _WT, _DA, _GB, _PI, _OC, _VA = (
+    "Trading", "Auto-counter", "Item types", "What to ask for", "Item & trader minimums", "Who to trade with",
+    "Discord alerts", "Good inbound bands", "Projected items", "Outbound canceller", "Variety")
+TIERS = "tiers"  # stands for the RAP sum tier table in LAYOUT
+AD_BUILDER = "ad builder"  # stands for the trade ad builder (offer, request items and tags) in LAYOUT
+AD_KEYS = (("Trade ads", "ad offer item ids"), ("Trade ads", "ad request item ids"), ("Trade ads", "ad request tags"))
+
+# The Settings page: (page id, title, intro, [(card title, [(section, key) or TIERS])]).
+# Every setting appears exactly once.
+LAYOUT = [
+    ("trading", "Trade rules", "How the trades the bot sends are built: how much each one must gain, and how big "
+     "they can get. Trades people send you are handled under Inbound.", [
+        ("Profit per trade", [(_T, "trade mode"), (_T, "min upgrade score percentage"),
+                                     (_T, "max upgrade score percentage"), (_T, "min downgrade score percentage"),
+                                     (_T, "max downgrade score percentage"), (_T, "minimum rap gain"),
+                                     (_T, "maximum rap gain")]),
+        ("Profit by trade size", [("RAP sum tiers", "enable rap sum tiers"), TIERS]),
+        ("Pace & limits", [(_T, "max trades per run"), (_T, "premium daily trade cap"),
+                                  (_T, "trade send delay seconds")]),
+        ("Items per trade", [(_T, "minimum items on your side"), (_T, "maximum items on your side"),
+                                    (_T, "minimum items on their side"), (_T, "maximum items on their side")]),
+        ("Items per upgrade and downgrade", [
+            (_T, "upgrade minimum items on your side"), (_T, "upgrade maximum items on your side"),
+            (_T, "upgrade minimum items on their side"), (_T, "upgrade maximum items on their side"),
+            (_T, "downgrade minimum items on your side"), (_T, "downgrade maximum items on your side"),
+            (_T, "downgrade minimum items on their side"), (_T, "downgrade maximum items on their side")]),
+        ("Trade shape", [(_T, "minimum rap sum of trade"), (_T, "maximum rap sum of trade"),
+                               (_T, "enable strict centerpiece"), (_T, "downgrade centerpiece pct"),
+                               (_T, "upgrade centerpiece pct"), (_T, "flat offer robux")]),
+        ("Variety", [(_VA, "balance upgrade downgrade"), (_VA, "max same request item per run")]),
+    ]),
+    ("items", "What to ask for", "Which items the bot may ask for in a trade, which of yours it must never offer, "
+     "and which to get rid of first.", [
+        ("Item lists", [(_WA, "nft"), (_WA, "nfr"), (_T, "items to trade away first")]),
+        ("Item types", [(_WA, "include valued request items"), (_WA, "include unvalued request items"),
+                               (_IT, "trade for rares"), (_IT, "trade for faces"), (_IT, "trade for gears")]),
+        ("Item quality", [(_IM, "minimum value of item"), (_IM, "minimum rap of item"),
+                                 (_WA, "minimum valued item demand"), (_IM, "minimum trend of item"),
+                                 (_WA, "maximum rap of valued request item"),
+                                 (_WA, "maximum rap of unvalued request item")]),
+        ("How fast items sell", [(_WA, "minimum daily sales of request item"),
+                                       (_WA, "match daily sales to your items"), (_WA, "highest daily sales to match"),
+                                       (_WA, "small item share pct")]),
+        ("Projected items", [(_PI, "minimum best price to rap ratio"), (_PI, "minimum recent sale ratio"),
+                                   (_PI, "small item min best price to rap ratio"), (_PI, "maximum recent price rise pct")]),
+        ("Value checks", [(_WA, "max value above rap pct"), (_WA, "minimum valued portion in request")]),
+        ("Trader search", [(_WA, "maximum valued items in universe"), (_WA, "maximum unvalued items in universe")]),
+    ]),
+    ("traders", "Who to trade with", "Which traders the bot sends trades to, and how long it waits before checking "
+     "someone again.", [
+        ("Trader filters", [(_IM, "verified filter"), (_IM, "max days since last online"),
+                                   (_WT, "minimum total items"), (_WT, "maximum user rap"), (_WT, "blocked user ids")]),
+        ("Accept Radar", [(_WT, "smart targeting"), (_WT, "skip owners holding items for days")]),
+        ("Checking people again", [(_T, "scanned users expiry days"), (_T, "recontact accepters"),
+                                         (_T, "accepter recontact days")]),
+    ]),
+    ("inbound", "Inbound", "What happens when someone sends you a trade: counter-offers, auto-accepting, and which "
+     "inbounds count as good.", [
+        ("Auto-counter", [(_AC, "counter trades"), (_AC, "dont counter wins"), (_AC, "counter robux inbounds"),
+                                 (_AC, "max counters per user"), (_AC, "counter reset hours")]),
+        ("Auto-accept", [("Auto-accept", "auto accept trades"), ("Auto-accept", "max accepts per day"),
+                         ("Auto-accept", "accept upgrade min"), ("Auto-accept", "accept upgrade max"),
+                         ("Auto-accept", "accept downgrade min"), ("Auto-accept", "accept downgrade max")]),
+        ("What counts as a good inbound", [(_GB, "notifier upgrade min"), (_GB, "notifier upgrade max"),
+                                                 (_GB, "notifier downgrade min"), (_GB, "notifier downgrade max")]),
+        ("Auto Sweep", [("Missing items", "decline inbounds missing items")]),
+    ]),
+    ("ads", "Trade ads", "Posts Rolimons trade ads for you on a timer, so traders come to you. Each account needs "
+     "Rolimons connected on the Accounts page.", [
+        ("Posting", [("Trade ads", "post trade ads"), ("Trade ads", "minutes between ads")]),
+        ("What the ad says", [AD_BUILDER]),
+    ]),
+    ("discord", "Discord", "Alerts posted to a Discord channel through a webhook (Channel settings → Integrations → "
+     "Webhooks → New webhook → Copy URL). Leave the URL blank for no alerts.", [
+        ("Webhook", [(_DA, "webhook url")]),
+        ("What to alert on", [(_DA, "notify good inbound"), (_DA, "ping everyone on good inbounds"),
+                              (_DA, "notify completed trades"), (_DA, "notify value changes")]),
+    ]),
+    ("outbound", "Outbound canceller", "Re-checks the trades you've sent and cancels the ones that are no longer "
+     "a good deal for you.", [
+        ("Canceller", [(_OC, "enable outbound canceller"), (_OC, "cancel when item not owned"),
+                              (_OC, "cancel when item turns projected"),
+                              (_OC, "only cancel trades the bot sent"), (_OC, "check outbound every minutes")]),
+        ("When to cancel", [(_OC, "adaptive cancel floor"), (_OC, "adaptive floor downgrade offset"),
+                                   (_OC, "adaptive floor upgrade offset"), (_OC, "outbound cancel min downgrade pct"),
+                                   (_OC, "outbound cancel min upgrade pct")]),
+        ("Pace", [(_OC, "cancel cooldown seconds")]),
+    ]),
+]
+
+
+def _new_parser():
+    p = configparser.ConfigParser(interpolation=None, comment_prefixes=(";", "#"), inline_comment_prefixes=None)
+    p.optionxform = str  # keep key case/spaces as written
+    return p
+
+
+def defaults_text():
+    """config_defaults.cfg: from the code update in use (it may add settings), else the copy built into the exe."""
+    if CODE_ZIP:
+        import zipfile
+        with zipfile.ZipFile(CODE_ZIP) as z:
+            return z.read("config_defaults.cfg").decode("utf8")
+    with open(DEFAULTS_PATH, encoding="utf8") as f:
+        return f.read()
+
+
+def load_schema():
+    """[(section, [(key, default)])] in file order."""
+    p = _new_parser()
+    p.read_string(defaults_text())
+    return [(section, list(p[section].items())) for section in p.sections()]
+
+
+def tier_keys():
+    """[(tier number, {column: key})] for the RAP sum tier rows in config_defaults.cfg."""
+    rows = {}
+    for key, _ in dict(load_schema())["RAP sum tiers"]:
+        m = re.fullmatch(r"tier (\d+) (.+)", key)
+        if m:
+            rows.setdefault(int(m.group(1)), {})[m.group(2)] = key
+    return sorted(rows.items())
+
+
+# Settings typed as free text (lists of IDs, the webhook); every other non-switch is a number.
+TEXT_KEYS = {("Trading", "items to trade away first"), ("What to ask for", "nft"),
+             ("What to ask for", "nfr"), ("Who to trade with", "blocked user ids"), ("Discord alerts", "webhook url"),
+             ("Trade ads", "ad offer item ids"), ("Trade ads", "ad request item ids"), ("Trade ads", "ad request tags")}
+
+
+def kind_of(section, key, default):
+    if (section, key) in OPTIONS:
+        return "select"
+    if default.lower() in ("true", "false"):
+        return "bool"
+    return "text" if (section, key) in TEXT_KEYS else "number"
+
+
+class Settings:
+    """Typed read access. A blank value counts as 'not set'."""
+
+    def __init__(self):
+        self.p = _new_parser()
+        self.p.read_string(defaults_text())
+        if os.path.exists(CONFIG_PATH):
+            self.p.read(CONFIG_PATH, encoding="utf8")
+
+    def raw(self, section, key):
+        if not self.p.has_option(section, key):
+            raise KeyError(f"Missing setting [{section}] {key}")
+        return self.p.get(section, key).strip()
+
+    def text(self, section, key):
+        return self.raw(section, key)
+
+    def bool(self, section, key):
+        return self.raw(section, key).lower() in ("true", "1", "yes", "on")
+
+    def opt_float(self, section, key):
+        v = self.raw(section, key)
+        if v == "":
+            return None
+        try:
+            return float(v)
+        except ValueError:
+            raise ValueError(f"[{section}] {key} must be a number, got {v!r}")
+
+    def float(self, section, key):
+        v = self.opt_float(section, key)
+        if v is None:
+            raise ValueError(f"[{section}] {key} must not be blank")
+        return v
+
+    def int(self, section, key):
+        return int(self.float(section, key))
+
+    def ids(self, section, key):
+        return {x.strip() for x in self.raw(section, key).split(",") if x.strip()}
+
+
+def save_values(values):
+    """values: {(section, key): str}. Writes config.cfg in schema order; keys not in the schema are dropped."""
+    current = _new_parser()
+    if os.path.exists(CONFIG_PATH):
+        current.read(CONFIG_PATH, encoding="utf8")
+    out = _new_parser()
+    for section, keys in load_schema():
+        out.add_section(section)
+        for key, default in keys:
+            if (section, key) in values:
+                v = values[(section, key)]
+            elif current.has_option(section, key):
+                v = current.get(section, key)
+            else:
+                v = default
+            out.set(section, key, v.replace("\n", " ").strip())
+    if os.path.exists(CONFIG_PATH):
+        shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf8") as f:
+        out.write(f)
+    os.replace(tmp, CONFIG_PATH)
+
+
+# Settings that belong to you, not to a trading setup: left out of exported and backed-up settings, and kept as
+# they are when settings are imported or restored.
+PERSONAL = {("Discord alerts", "webhook url")}
+# Settings an imported file (someone else's) never changes: each could give items or Robux away without you
+# looking, so you set them yourself. Restoring your own cloud backup does change them.
+IMPORT_KEEP = {("Auto-accept", "auto accept trades"), ("Auto-accept", "accept upgrade min"),
+               ("Auto-accept", "accept upgrade max"), ("Auto-accept", "accept downgrade min"),
+               ("Auto-accept", "accept downgrade max"), ("Auto-accept", "max accepts per day"),
+               ("Trading", "flat offer robux"), ("Auto-counter", "counter robux inbounds")}
+
+
+def export_text():
+    """Your settings as config-file text, without PERSONAL ones (for sharing, and the cloud backup)."""
+    st = Settings()
+    out = _new_parser()
+    for section, keys in load_schema():
+        for key, _ in keys:
+            if (section, key) not in PERSONAL:
+                if not out.has_section(section):
+                    out.add_section(section)
+                out.set(section, key, st.raw(section, key))
+    buf = io.StringIO()
+    buf.write(f"; RoliTrade {VERSION} settings. Import them on the Settings page (Backup & import).\n")
+    out.write(buf)
+    return buf.getvalue()
+
+
+def import_text(text, keep=()):
+    """Replace your settings with those in exported text (PERSONAL ones, and any in `keep`, stay as they are).
+    Settings the text doesn't have keep their current value. Returns how many were read; raises ValueError if it
+    isn't a settings file."""
+    p = _new_parser()
+    try:
+        p.read_string(text)
+    except configparser.Error:
+        raise ValueError("That isn't a RoliTrade settings file.")
+    values = {(section, key): p.get(section, key) for section, keys in load_schema() for key, _ in keys
+              if (section, key) not in PERSONAL and (section, key) not in keep and p.has_option(section, key)}
+    if not values:
+        raise ValueError("That file has no RoliTrade settings in it.")
+    save_values(values)
+    return len(values)
+
+
+def reset_to_defaults():
+    if os.path.exists(CONFIG_PATH):
+        shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
+    with open(CONFIG_PATH, "w", encoding="utf8") as f:
+        f.write(defaults_text())

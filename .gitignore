@@ -1,0 +1,18 @@
+# Your own settings, accounts, logs and history if you run it from this folder.
+# data/accounts.json holds your Roblox logins: never commit it.
+config.cfg
+config.cfg.bak
+config.cfg.tmp
+data/
+logs/
+saved_configs/
+
+# Builds: the exe goes on the GitHub Releases page, not in the repository
+release/
+dist/
+build/
+*.exe
+*.zip
+*.spec
+__pycache__/
+*.pyc
