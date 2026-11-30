@@ -8,23 +8,15 @@ settings, sends them, and handles the trades people send you, all while you're a
 RoliTrade used to be a paid, subscription product. It's now free and open source, with every feature unlocked: no
 licence key and no paid tier. It has most of the features of trading bots that charge a subscription, if not more.
 
-![Everything paid bots have, free](docs/images/free.jpg)
-
 ## Features
 
 ### Finding the right traders
 
 - **Shared owner index.** RoliTrade looks up who owns every item you'd ask for, then picks the people who hold
   enough of those items to make a trade with what you offer. It doesn't waste sends on random owners of one item.
-
-  ![The live log while it finds traders](docs/images/finds-traders.jpg)
-
 - **Accept Radar.** Every RoliTrade reports who accepted its trades to a shared database, and yours checks those
   people first. Someone who accepted a bot trade in the last two weeks is far more likely to accept another, so your
   sends go to people who actually trade. It can also skip owners who have sat on their items for a long time.
-
-  ![Accept Radar](docs/images/accept-radar.jpg)
-
 - **Live Ad Match.** Reads the newest Rolimons trade ads and builds an offer from the exact items a trader just put
   up, matched to what their ad asks for (upgrade, downgrade, demand and so on). They're online and trading right now.
 - **Active-first targeting.** Owners who were online most recently are checked before the rest.
@@ -48,8 +40,6 @@ licence key and no paid tier. It has most of the features of trading bots that c
 - **Projected detection.** Checks an item's real recent sales, so an item whose RAP was pushed up is never asked for.
 - **Inflated and slow items.** Spots items whose recent sales don't back their value, and items that barely sell.
 
-  ![Item checks](docs/images/item-checks.jpg)
-
 ### Inbound trades
 
 - **Good inbound alerts** on the Dashboard and in Discord.
@@ -65,9 +55,6 @@ licence key and no paid tier. It has most of the features of trading bots that c
 ### Accounts
 
 - **Unlimited accounts.** Add as many Roblox accounts as you like. Each one trades on its own.
-
-  ![Unlimited accounts](docs/images/unlimited-accounts.jpg)
-
 - **Browser sign-in.** Log in to Roblox in a normal browser window and RoliTrade saves the account for you.
 - **2-step verification handled.** Save an account's authenticator secret and RoliTrade answers Roblox's 2-step
   checks itself. Without one, it asks you for the code on the Dashboard.
@@ -76,9 +63,6 @@ licence key and no paid tier. It has most of the features of trading bots that c
 
 - **Rolimons trade ads.** Posts ads for your accounts on a timer, with a builder for what to offer and ask for.
 - **Discord alerts with pictures** of the trade when one is accepted or a good inbound arrives.
-
-  ![Discord alert](docs/images/discord-alert.jpg)
-
 - **Dashboard and Stats.** A live log of everything the bot does, your sends, accepts and value gained over time.
 - **Background-only mode.** Handles inbounds, counters and ads without sending new trades.
 - **Backup, import and export.** Your settings and trade history are backed up and restored after a reinstall.
@@ -109,7 +93,6 @@ from the bot's next cycle. Hover the `?` next to a setting to see what it does, 
 ![The Settings tab](docs/images/settings.jpg)
 
 ## Privacy
-
 - **Your Roblox cookie never leaves your PC, except to go to Roblox.** It's encrypted with Windows DPAPI in
   `data/accounts.json`, so only your Windows user can read it. It is never sent to the RoliTrade server, and nobody
   else can see it, including the developer. The same goes for your authenticator secret. Never share
