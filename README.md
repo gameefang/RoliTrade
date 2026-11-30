@@ -1,31 +1,130 @@
+<p align="center"><img src="docs/images/logo.png" width="96" alt="RoliTrade logo"></p>
+
 # RoliTrade
 
-A Windows app that sends Roblox limited-item trades for you. It finds people who own the items you'd ask for,
-builds trades inside the gain bands you set, sends them, and handles the trades people send you. Free and open
-source: every feature is included, with no licence key and no paid tier.
+A Roblox limited trading bot for Windows. It finds people who own the items you want, builds trades that fit your
+settings, sends them, and handles the trades people send you, all while you're away.
 
-> **Use it at your own risk.** RoliTrade automates your Roblox account. Automation may break Roblox's Terms of Use
-> and could get an account limited or banned. RoliTrade isn't affiliated with Roblox or Rolimons. Trades are final:
-> check your settings before you press Start.
+RoliTrade used to be a paid, subscription product. It's now free and open source, with every feature unlocked: no
+licence key and no paid tier. It has most of the features of trading bots that charge a subscription, if not more.
 
-## What it does
+![Everything paid bots have, free](docs/images/free.jpg)
 
-- Sends upgrades and downgrades inside the value-gain bands you choose, using Rolimons values, demand and trend.
-- Watches inbound trades: alerts you to good ones, can counter, and can auto-accept inside limits you set.
-- Avoids bad items: projected and inflated items are spotted from recent sales.
-- Runs any number of Roblox accounts, each on its own.
-- Accept Radar: checks people who recently accepted a RoliTrade trade first.
-- Live Ad Match: builds offers from the items a trader just put up in a Rolimons trade ad.
-- Auto Sweep: declines inbound trades that can no longer go through.
-- Cancels outbound trades that went stale, posts Rolimons trade ads, and sends Discord alerts.
-- A Dashboard with a live log, a Stats page, and a short guided tour the first time you open it.
+## Features
+
+### Finding the right traders
+
+- **Shared owner index.** RoliTrade looks up who owns every item you'd ask for, then picks the people who hold
+  enough of those items to make a trade with what you offer. It doesn't waste sends on random owners of one item.
+
+  ![The live log while it finds traders](docs/images/finds-traders.jpg)
+
+- **Accept Radar.** Every RoliTrade reports who accepted its trades to a shared database, and yours checks those
+  people first. Someone who accepted a bot trade in the last two weeks is far more likely to accept another, so your
+  sends go to people who actually trade. It can also skip owners who have sat on their items for a long time.
+
+  ![Accept Radar](docs/images/accept-radar.jpg)
+
+- **Live Ad Match.** Reads the newest Rolimons trade ads and builds an offer from the exact items a trader just put
+  up, matched to what their ad asks for (upgrade, downgrade, demand and so on). They're online and trading right now.
+- **Active-first targeting.** Owners who were online most recently are checked before the rest.
+- **Skips dead ends.** People who can't trade, are terminated, were offline for a long time, are over your RAP
+  limit, or are on your block list are left out. Nobody gets the same trade twice in a row.
+
+### Building and sending trades
+
+- **Upgrades and downgrades** built from Rolimons values, RAP, demand and trend, each one inside the gain you set
+  in your settings.
+- **Settings by trade size.** Use different gain requirements for small and large trades.
+- **Item counts.** Choose how many items go on each side, separately for upgrades and downgrades.
+- **Variety.** Limits how often the same item is asked for, and balances upgrades against downgrades so your big
+  items get offers too.
+- **Never-trade and never-ask lists**, items to trade away first, and your own custom values for items you price
+  differently from Rolimons.
+- **Daily send limit handled.** RoliTrade tracks Roblox's daily trade limit per account and waits when it's reached.
+
+### Keeping bad items out
+
+- **Projected detection.** Checks an item's real recent sales, so an item whose RAP was pushed up is never asked for.
+- **Inflated and slow items.** Spots items whose recent sales don't back their value, and items that barely sell.
+
+  ![Item checks](docs/images/item-checks.jpg)
+
+### Inbound trades
+
+- **Good inbound alerts** on the Dashboard and in Discord.
+- **Auto-counter.** Answers a bad inbound with a trade that fits your settings.
+- **Auto-accept**, off by default, inside the limits you set and with a daily cap.
+- **Auto Sweep.** Declines inbound trades that can no longer go through because an item has since been traded away.
+
+### Outbound trades
+
+- **Outbound canceller.** Cancels trades you've sent when an item is no longer owned, turns projected, or the trade
+  no longer meets your settings after values change.
+
+### Accounts
+
+- **Unlimited accounts.** Add as many Roblox accounts as you like. Each one trades on its own.
+
+  ![Unlimited accounts](docs/images/unlimited-accounts.jpg)
+
+- **Browser sign-in.** Log in to Roblox in a normal browser window and RoliTrade saves the account for you.
+- **2-step verification handled.** Save an account's authenticator secret and RoliTrade answers Roblox's 2-step
+  checks itself. Without one, it asks you for the code on the Dashboard.
+
+### Everything else
+
+- **Rolimons trade ads.** Posts ads for your accounts on a timer, with a builder for what to offer and ask for.
+- **Discord alerts with pictures** of the trade when one is accepted or a good inbound arrives.
+
+  ![Discord alert](docs/images/discord-alert.jpg)
+
+- **Dashboard and Stats.** A live log of everything the bot does, your sends, accepts and value gained over time.
+- **Background-only mode.** Handles inbounds, counters and ads without sending new trades.
+- **Backup, import and export.** Your settings and trade history are backed up and restored after a reinstall.
+  Settings can be exported to a file and shared.
+- **Automatic updates**, checked against a signature before they run.
+- **A guided tour** the first time you open it. The `?` button replays it.
+
+  ![The first-run tour](docs/images/tour.jpg)
 
 ## Download
 
 Get `RoliTrade.exe` from the [Releases](../../releases) page and put it in a folder of its own. It keeps your
-settings (`config.cfg`), accounts and history (`data/`) and logs (`logs/`) next to itself. Windows 10 or 11.
+settings (`config.cfg`), accounts and history (`data/`) and logs (`logs/`) next to itself. Windows 10 or 11 only.
 
 Windows SmartScreen may warn about the exe because it isn't code-signed. You can build it yourself instead (below).
+
+## Setup
+
+1. **Open RoliTrade.** The tour walks you through the pages.
+2. **Add your Roblox account** on the Accounts tab. RoliTrade needs your Roblox login cookie (`.ROBLOSECURITY`) to
+   work: it's how the bot sends and reads trades as you. Click **Sign in with browser** and log in as usual, or
+   paste the cookie yourself.
+3. **Check your settings** on the Settings tab, then press **Start trading**.
+
+Any setting can be changed at any time on the Settings tab, even while the bot is running. Saved changes are used
+from the bot's next cycle. Hover the `?` next to a setting to see what it does, or use the search box to find one.
+
+![The Settings tab](docs/images/settings.jpg)
+
+## Privacy
+
+- **Your Roblox cookie never leaves your PC, except to go to Roblox.** It's encrypted with Windows DPAPI in
+  `data/accounts.json`, so only your Windows user can read it. It is never sent to the RoliTrade server, and nobody
+  else can see it, including the developer. The same goes for your authenticator secret. Never share
+  `data/accounts.json`.
+- **Your IP address isn't saved.** The RoliTrade server uses it only in memory, to limit how many requests one
+  address can make. It isn't written to the database or tied to your Roblox account.
+- **What the app does send to the RoliTrade server** (a shared helper every copy talks to, address in
+  `source/cloud.py`; it needs no account):
+  - an anonymous id for your PC (a hash of the Windows machine id)
+  - the ids of the items it wants owner lists for
+  - public Rolimons info about traders it looked up
+  - your settings, without your Discord webhook, and your completed trades, so a reinstall can restore them
+  - while Accept Radar is on, the Roblox user ids of people who accepted your bot's trades
+
+All of this is open: you can read exactly what is sent in `source/cloud.py`.
 
 ## Run from source
 
@@ -44,19 +143,6 @@ python tools/build_exe.py
 ```
 
 The exe is written to `dist/RoliTrade.exe`.
-
-## Your data
-
-- **Roblox logins** are encrypted with Windows DPAPI in `data/accounts.json` (only your Windows user can decrypt
-  them) and are only ever sent to Roblox. Never share that file or commit it.
-- **The RoliTrade server** (address in `source/cloud.py`) is a shared helper every copy talks to. It
-  needs no account. The app sends it: an anonymous id for your PC (a hash of the Windows machine id); the ids of
-  the items it wants owner lists for; public Rolimons info about traders it looked up; your settings (without your
-  Discord webhook) and your completed trades, so a reinstall can restore them; and, while Accept Radar is on, the
-  Roblox user ids of people who accepted your bot's trades. The server also sees your IP address, which it uses
-  for rate limits.
-- **Code updates**: the app downloads updates from the same server and only runs ones signed with the key in
-  `source/launcher.py`.
 
 ## Layout
 
