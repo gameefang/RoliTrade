@@ -133,6 +133,8 @@ HELP = {
     ("Auto-accept", "accept downgrade max"): "Upper end of that range. Blank = no upper limit.",
     ("Auto-accept", "max accepts per day"): "Accept at most this many trades per account in any 24 hours. Past that, good inbounds are only alerted.",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
+    ("Trade ads", "post routility ads"): "Also post the same ad on RoUtility (routility.io) for every account with RoUtility connected (Accounts page). RoUtility ads stay up until deleted, so the bot takes down the ad it posted last before posting a new one (ads you posted yourself are left alone). RoUtility allows 60 ads a day; the bot stops at 55.",
+    ("Trade ads", "auto pick ad request items"): "Let the bot choose the items the ad asks for, from what it offers: items worth a trade inside your upgrade/downgrade gain bands, RAP limits and item counts, that pass every What to ask for filter (your NFR list, projected, demand, faces, gears, rares...) and the sales checks. Copies your NFT list keeps are never offered. A new pick each ad. While on, the items chosen under You ask for are not used; the tags are, and take up slots.",
     ("Trade ads", "minutes between ads"): "Wait this long between ads (Rolimons allows one every 15 minutes, and about 55 a day; the bot stops at 50).",
     ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Blank = your 4 most valuable tradable items (copies your NFT list keeps are never offered).",
     ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Items and tags together: at most 4.",
@@ -263,7 +265,9 @@ LABELS = {
     ("Auto-accept", "accept downgrade min"): "Downgrade gain % from",
     ("Auto-accept", "accept downgrade max"): "Downgrade gain % up to",
     ("Auto-accept", "max accepts per day"): "Max accepts per day",
-    ("Trade ads", "post trade ads"): "Post trade ads",
+    ("Trade ads", "post trade ads"): "Post trade ads on Rolimons",
+    ("Trade ads", "post routility ads"): "Post trade ads on RoUtility",
+    ("Trade ads", "auto pick ad request items"): "Auto-pick what to ask for",
     ("Trade ads", "minutes between ads"): "Minutes between ads",
     ("Trade ads", "ad offer item ids"): "Items to offer",
     ("Trade ads", "ad request item ids"): "Items to ask for",
@@ -338,9 +342,10 @@ LAYOUT = [
                                                  (_GB, "notifier downgrade min"), (_GB, "notifier downgrade max")]),
         ("Auto Sweep", [("Missing items", "decline inbounds missing items")]),
     ]),
-    ("ads", "Trade ads", "Posts Rolimons trade ads for you on a timer, so traders come to you. Each account needs "
-     "Rolimons connected on the Accounts page.", [
-        ("Posting", [("Trade ads", "post trade ads"), ("Trade ads", "minutes between ads")]),
+    ("ads", "Trade ads", "Posts trade ads for you on Rolimons and RoUtility on a timer, so traders come to you. "
+     "Each account needs that site connected on the Accounts page.", [
+        ("Posting", [("Trade ads", "post trade ads"), ("Trade ads", "post routility ads"),
+                     ("Trade ads", "minutes between ads"), ("Trade ads", "auto pick ad request items")]),
         ("What the ad says", [AD_BUILDER]),
     ]),
     ("discord", "Discord", "Alerts posted to a Discord channel through a webhook (Channel settings → Integrations → "

@@ -6,6 +6,7 @@ Shape: you give more items than you get = upgrade, fewer = downgrade; equal coun
 when their biggest item is worth more than your biggest, else a downgrade.
 """
 import bisect
+import copy
 import itertools
 import math
 import random
@@ -161,7 +162,9 @@ class Rules:
         self.max_accepts_per_day = st.int(AA, "max accepts per day")
 
         TA = "Trade ads"
-        self.post_ads = st.bool(TA, "post trade ads")
+        self.post_ads = st.bool(TA, "post trade ads")                 # on Rolimons
+        self.post_routility = st.bool(TA, "post routility ads")
+        self.ad_auto_request = st.bool(TA, "auto pick ad request items")
         self.ad_minutes = max(15.0, st.float(TA, "minutes between ads"))
         self.ad_offer_ids = st.ids(TA, "ad offer item ids")
         self.ad_request_ids = st.ids(TA, "ad request item ids")
@@ -177,8 +180,10 @@ class Rules:
             raise ValueError(f"[{TA}] a trade ad offers at most 4 items")
         if len(self.ad_request_ids) + len(self.ad_tags) > 4:
             raise ValueError(f"[{TA}] a trade ad asks for at most 4 items and tags together")
-        if self.post_ads and not (self.ad_request_ids or self.ad_tags):
-            raise ValueError(f"[{TA}] give the ad at least one item or tag to ask for")
+        if (self.post_ads or self.post_routility) and not (self.ad_request_ids or self.ad_tags or self.ad_auto_request):
+            raise ValueError(f"[{TA}] give the ad at least one item or tag to ask for, or turn on auto-pick")
+        if self.ad_auto_request and len(self.ad_tags) >= 4:
+            raise ValueError(f"[{TA}] auto-pick needs a free slot to ask for items: use at most 3 tags with it")
         self.webhook = st.text(DN, "webhook url")
         self.notify_good_inbound = st.bool(DN, "notify good inbound")
         self.ping_good_inbound = st.bool(DN, "ping everyone on good inbounds")
@@ -287,6 +292,21 @@ class Rules:
     def widest(self, kind):
         bands = [self.bands[kind]] + [b[kind] for _, b in self.tiers]
         return min(b[0] for b in bands), max(b[1] for b in bands)
+
+    def for_ad(self, n_give, slots):
+        """These rules for picking what a trade ad asks for: the ad's n_give items are the whole give side, and the
+        ask has room for `slots` items. Your get-side item counts still apply where the slots allow (else 1 to
+        slots); gain bands, tiers, RAP limits and the centerpiece rule are unchanged."""
+        r = copy.copy(self)
+        r.shapes = {}
+        for kind in self.kinds:
+            get = self.shapes[kind][1]
+            get = range(max(1, get.start), min(get.stop, slots + 1)) or range(1, slots + 1)
+            r.shapes[kind] = (range(n_give, n_give + 1), get)
+        r.give_sizes = [n_give]
+        r.get_sizes = sorted({n for _, get in r.shapes.values() for n in get})
+        r.max_same_request = 0
+        return r
 
     # ---- items ----
 

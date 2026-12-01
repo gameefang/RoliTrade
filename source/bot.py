@@ -23,6 +23,7 @@ from config import DATA_DIR, ROOT, Settings, load_json, save_json
 from owners import OwnerIndex
 from roblox_api import RateLimited, RobloxBusy, RobloxClient, RobloxError, VerificationRequired
 from rolimons import Busy, Rolimons
+from routility import DAILY_CAP as ROUTILITY_DAILY_CAP, RoUtility
 from sales import SalesChecker
 
 FRESH_CANDIDATES = 400       # a cycle lines up at most this many traders not checked recently ...
@@ -36,6 +37,8 @@ STALE_VALUES_SECONDS = 1200  # Rolimons unreachable this long: nothing is sent, 
 COUNTER_GAP_SECONDS = 1800   # the same person is never countered twice within this long (two bots would loop)
 INVENTORY_REFRESH_SECONDS = 600  # mid-cycle, re-read your inventory and settings at least this often
 AD_DAILY_CAP = 50               # trade ads per account per 24 hours (Rolimons allows about 55)
+# trade ad sites: (name, the seen-file key of its post times, daily cap per account)
+AD_SITES = {"rolimons": ("Rolimons", "ads", AD_DAILY_CAP), "routility": ("RoUtility", "routility_ads", ROUTILITY_DAILY_CAP)}
 VALUE_WATCH_SECONDS = 600       # how often your items' Rolimons values are compared with the last check
 INBOUND_LOG_SECONDS = 600        # an unchanged inbound watch is logged at most this often
 SKIP_LOG_SECONDS = 3 * 3600      # "Not asking for <item>" is logged at most this often per item
@@ -45,6 +48,7 @@ ACTIVITY_KEEP = 5000             # activity records kept besides completed trade
 SHARED_PREFETCH = 4000           # owners per cycle whose Rolimons info is asked of the server before matching
 SHARED_PLAYER_SECONDS = 86400    # the server's Rolimons info for a trader is used instead of a lookup while this fresh
 MAX_PLAYER_REPORTS = 1000        # own Rolimons lookups held for the server at most (sent with the next fetch)
+AUTO_PICK_TRIES = 8                # random samples tried per trade kind when auto-picking what a trade ad asks for
 AD_POLL_SECONDS = 90             # how often Rolimons' recent trade ads are read (each read covers the last few minutes)
 AD_KEEP_SECONDS = 1800           # a trade ad counts as current this long after it was posted
 ACTIVE_DAYS = (1, 3)             # owners online within 1 day are checked first, then within 3 days, then the rest
@@ -155,7 +159,7 @@ class Bot:
         self._inbound_logged = {}                           # {account name: when the inbound watch was last logged}
         self._counter_retry_at = {}                         # {account name: when counters may be tried after a 429}
         self._skip_logged = {}                              # {asset id: when "Not asking for" was last logged}
-        self._next_ad = {}                                  # {account name: when its next trade ad may go up}
+        self._next_ad = {}                                  # {(account name, site): when its next trade ad may go up}
         self._no_fit = {}                                   # {user id: when checked and no trade fit}, this session
         self._radar = (0.0, set())                          # (when fetched, user ids who accepted any RoliTrade lately)
         self._radar_lock = threading.Lock()
@@ -864,8 +868,8 @@ class Bot:
             if time.time() - last_value_check >= VALUE_WATCH_SECONDS:
                 self._check_values(client, name, rules, cache)
                 last_value_check = time.time()
-            if rules.post_ads and time.time() >= self._next_ad.get(name, 0):
-                self._post_ad(client, name, rules, cache)
+            if rules.post_ads or rules.post_routility:
+                self._post_ads(client, name, rules, cache)
             self._check_completed(client, name, rules)
             open_inbounds = self._check_inbounds(client, name, rules, own_ids, cache)
             if (rules.decline_missing and open_inbounds is not None
@@ -877,24 +881,72 @@ class Bot:
                 last_outbound_check = time.time()
             self.stop_event.wait(INBOUND_POLL_SECONDS)
 
-    def _post_ad(self, client, name, rules, cache):
-        """Post one Rolimons trade ad for this account and schedule the next. Needs the account's Rolimons
-        verification (Accounts page). Offers 'ad offer item ids' you still own, else your 4 most valuable
-        tradable items; never NFT items."""
+    def _post_ads(self, client, name, rules, cache):
+        """Post this account's trade ad on each site that's switched on and due (Rolimons, RoUtility), each on its
+        own timer and daily cap. The ad is built once and the same one goes to every site."""
         now = time.time()
+        due = [s for s, on in (("rolimons", rules.post_ads), ("routility", rules.post_routility))
+               if on and now >= self._next_ad.get((name, s), 0)]
+        if not due:
+            return
         acc = next((a for a in accounts.load() if a["user_id"] == client.user_id), None)
-        token = accounts.roli_of(acc) if acc else None
-        if not token:
-            self._status(name, "Trade ads: connect Rolimons for this account on the Accounts page.", "inbound")
-            self._next_ad[name] = now + 600
+        logins = {"rolimons": accounts.roli_of(acc) if acc else None,
+                  "routility": accounts.routility_of(acc) if acc else None}
+        sites = []
+        for s in due:
+            with self.seen.lock:
+                posted = [t for t in self._seen(client).get(AD_SITES[s][1], []) if now - t < DAY]
+            if not logins[s]:
+                self._status(name, f"Trade ads: connect {AD_SITES[s][0]} for this account on the Accounts page.", "inbound")
+                self._next_ad[(name, s)] = now + 600
+            elif len(posted) >= AD_SITES[s][2]:
+                self._next_ad[(name, s)] = min(posted) + DAY
+                self._status(name, f"Trade ads: {AD_SITES[s][2]} posted on {AD_SITES[s][0]} in the last 24 hours, next "
+                                   f"at {time.strftime('%H:%M', time.localtime(self._next_ad[(name, s)]))}.", "inbound")
+            else:
+                sites.append((s, posted))
+        if not sites:
             return
-        with self.seen.lock:
-            posted = [t for t in self._seen(client).get("ads", []) if now - t < DAY]
-        if len(posted) >= AD_DAILY_CAP:
-            self._next_ad[name] = min(posted) + DAY
-            self._status(name, f"Trade ads: {AD_DAILY_CAP} posted in the last 24 hours, next at "
-                               f"{time.strftime('%H:%M', time.localtime(self._next_ad[name]))}.", "inbound")
+        ad = self._build_ad(client, name, rules, cache)
+        if ad is None:
+            for s, _ in sites:
+                self._next_ad[(name, s)] = now + 600
             return
+        pairs, request, how = ad
+        for s, posted in sites:
+            if s == "rolimons":
+                result = self.rolimons.post_trade_ad(logins[s], client.user_id, [it.asset_id for _, it in pairs],
+                                                     request, rules.ad_tags)
+                wait = 120  # Rolimons' 15 minutes since the last ad (maybe posted elsewhere)
+            else:
+                result, wait = self._post_routility(client, logins[s], pairs, request, rules.ad_tags)
+            site = AD_SITES[s][0]
+            if result == "posted":
+                with self.seen.lock:
+                    self._seen(client)[AD_SITES[s][1]] = posted + [now]
+                self.seen.save()
+                self._next_ad[(name, s)] = now + rules.ad_minutes * 60
+                asks = ", ".join([*(cache.items[a].name if a in cache.items else a for a in request), *rules.ad_tags])
+                self._set(name, f"Posted a trade ad on {site}: {', '.join(it.name for _, it in pairs)} for {asks}{how}.",
+                          "inbound")
+            elif result == "cooldown":
+                self._next_ad[(name, s)] = now + (wait or 120) + 5
+            elif result == "expired":
+                self._next_ad[(name, s)] = now + 3600
+                self._set(name, f"Trade ads: {site} says this account's sign-in is invalid or expired. "
+                                f"Connect {site} again on the Accounts page.", "inbound")
+            elif result == "busy":
+                self._next_ad[(name, s)] = now + 1800
+                log.info(f"[{name}] Trade ads: {site} is rate limiting; trying again in 30 min.")
+            else:
+                self._next_ad[(name, s)] = now + 600
+                log.warning(f"[{name}] {site} trade ad failed ({result}); trying again in 10 min.")
+
+    def _build_ad(self, client, name, rules, cache):
+        """(offer pairs, request asset ids, note for the log) for this account's next trade ad, or None (with a
+        status saying why). Offers 'ad offer item ids' you still own, else your 4 most valuable tradable items, never
+        copies your NFT list keeps or items on hold. Asks for 'ad request item ids', or with auto-pick on, items the
+        bot chose for this offer (see _auto_request)."""
         held = rules.held_back(cache.mine)
         pairs = [(i, it) for i, it in _pairs(cache.mine, cache.items)
                  if it is not None and not i["on_hold"] and i["ciid"] not in held]
@@ -902,32 +954,87 @@ class Bot:
             pairs = [p for p in pairs if p[1].asset_id in rules.ad_offer_ids]
         pairs = sorted(pairs, key=lambda p: p[1].worth, reverse=True)[:4]
         if not pairs:
-            self._status(name, "Trade ads: none of the items to offer are in this inventory (or all are on hold).",
-                         "inbound")
-            self._next_ad[name] = now + 600
-            return
-        result = self.rolimons.post_trade_ad(token, client.user_id, [it.asset_id for _, it in pairs],
-                                             sorted(rules.ad_request_ids), rules.ad_tags)
-        if result == "posted":
-            with self.seen.lock:
-                self._seen(client)["ads"] = posted + [now]
-            self.seen.save()
-            self._next_ad[name] = now + rules.ad_minutes * 60
-            asks = ", ".join([*(cache.items[a].name if a in cache.items else a for a in sorted(rules.ad_request_ids)),
-                              *rules.ad_tags])
-            self._set(name, f"Posted a trade ad: {', '.join(it.name for _, it in pairs)} for {asks}.", "inbound")
-        elif result == "cooldown":
-            self._next_ad[name] = now + 120  # Rolimons' 15 minutes since the last ad (maybe posted elsewhere)
-        elif result == "expired":
-            self._next_ad[name] = now + 3600
-            self._set(name, "Trade ads: Rolimons says this account's verification is invalid or expired. "
-                            "Connect Rolimons again on the Accounts page.", "inbound")
-        elif result == "busy":
-            self._next_ad[name] = now + 1800
-            log.info(f"[{name}] Trade ads: Rolimons is rate limiting; trying again in 30 min.")
-        else:
-            self._next_ad[name] = now + 600
-            log.warning(f"[{name}] Trade ad failed ({result}); trying again in 10 min.")
+            self._status(name, "Trade ads: none of the items to offer are in this inventory (or all are on hold or "
+                               "kept by your NFT list).", "inbound")
+            return None
+        if not rules.ad_auto_request:
+            return pairs, sorted(rules.ad_request_ids), ""
+        # with no items to offer set, fewer of your top items are tried too: 4 items can only make an upgrade
+        # (a side holds at most 4), while a downgrade needs a smaller offer
+        sizes = [len(pairs)] if rules.ad_offer_ids else range(len(pairs), 0, -1)
+        t = next((t for n in sizes if (t := self._auto_request(client, rules, cache, pairs[:n])) is not None), None)
+        if t is not None:
+            return list(t.give.pairs), [it.asset_id for _, it in t.get.pairs], f" (auto-picked: a {t.kind} at {t.gain_pct:+.1f}%)"
+        why = (f"auto-pick found no items to ask for that make a trade inside your settings with "
+               f"{', '.join(it.name for _, it in pairs)} (gain bands, item counts, minimum valued portion, item minimums)")
+        if rules.ad_tags:  # the ad still goes up, asking with the tags alone
+            return pairs, [], f" ({why}, so it asks with just your tags)"
+        self._status(name, f"Trade ads: {why}. Trying again in 10 min.", "inbound")
+        if time.time() - self._skip_logged.get(("ad pick", name), 0) >= SKIP_LOG_SECONDS:
+            self._skip_logged[("ad pick", name)] = time.time()
+            log.info(f"[{name}] Trade ads: {why}, and the ad has no tags to ask with instead. Not posting; add a tag "
+                     f"or change what it offers.")
+        return None
+
+    def _auto_request(self, client, rules, cache, pairs):
+        """Auto-pick: the trade (engine.Trade) the ad asks for, with the ad's items as your whole side. Its get side
+        is items you may ask for (every What to ask for filter, the NFR list, faces/gears, sales checks), never one
+        you're offering, inside your gain bands, tiers, RAP limits and item counts, in the slots the tags leave.
+        A fresh random sample each ad, so the asks vary. None if nothing fits."""
+        ad_rules = rules.for_ad(len(pairs), 4 - len(rules.ad_tags))
+        give = engine.Side.of(pairs)
+        if give.worth <= 0:
+            return None
+        offers = {len(pairs): ([give], [give.worth])}
+        ranges = engine.request_worth_ranges(ad_rules, offers)  # {kind: [(low, high)]} for one asked-for item
+        fits = lambda it, kinds: any(lo <= it.worth <= hi for k in kinds for lo, hi in ranges.get(k, ()))
+        offered = {it.asset_id for _, it in pairs}
+        pool = [it for aid, it in cache.items.items() if aid not in offered and fits(it, ad_rules.kinds)
+                and rules.request_reject(it, self._type(aid)) is None]
+        self._ensure_types(client, {it.asset_id for it in pool})  # faces and gears are left out before picking
+        pool = [it for it in pool if rules.request_reject(it, self._type(it.asset_id)) is None
+                and not ((v := self.sales.cached(it, rules, small=True)) and v.bad)]
+        # each kind on its own, in random order, from the items that suit it (an upgrade's few big items would
+        # otherwise drown among a downgrade's many small ones)
+        for kind in random.sample(ad_rules.kinds, len(ad_rules.kinds)):
+            kpool = [it for it in pool if fits(it, (kind,))]
+            for _ in range(AUTO_PICK_TRIES):
+                if not kpool:
+                    break
+                sample = random.sample(kpool, min(len(kpool), engine.MAX_REQUEST_ITEMS))
+                theirs = [({"asset_id": it.asset_id, "ciid": None, "on_hold": False}, it) for it in sample]
+                t = self._pick_clean_from(client, ad_rules, offers, theirs, Counter(), (kind,))
+                if t is not None:
+                    return t
+                if len(kpool) <= engine.MAX_REQUEST_ITEMS:
+                    break  # every item was in the sample: another one finds nothing new
+        return None
+
+    def _post_routility(self, client, login, pairs, request, tags):
+        """Post the ad on RoUtility, then take down the ads the bot posted there before (RoUtility ads stay up until
+        deleted; ads you posted yourself are never touched). (result, seconds to wait) as in RoUtility.post_ad."""
+        rt = RoUtility(login)
+        offer = [it.asset_id for _, it in pairs]
+        with self.seen.lock:
+            old = list(self._seen(client).get("routility_ad_ids", []))
+        result, value = rt.post_ad(offer, request, tags)
+        if result.startswith("failed") and old:
+            # maybe RoUtility limits how many ads are up at once: make room and try once more
+            old = [a for a in old if not rt.delete_ad(a)]
+            result, value = rt.post_ad(offer, request, tags)
+        if result != "posted":
+            return result, value if result == "cooldown" else None
+        ad_id = value
+        if ad_id is None:  # the answer didn't say: the newest of this sign-in's ads that offers exactly these items
+            mine = (rt.mine() or {}).get("ads") or []
+            same = [a for a in mine if isinstance(a, dict) and sorted(str(i.get("asset_id")) for i in a.get("offering", [])
+                                                                     if isinstance(i, dict)) == sorted(offer)]
+            ad_id = max(same, key=lambda a: a.get("created_at") or 0).get("id") if same else None
+        old = [a for a in old if a != ad_id and not rt.delete_ad(a)]  # ones that couldn't be deleted are tried next time
+        with self.seen.lock:
+            self._seen(client)["routility_ad_ids"] = old + ([ad_id] if ad_id else [])
+        self.seen.save()
+        return "posted", None
 
     def _check_values(self, client, name, rules, cache):
         """Log (and post to Discord) Rolimons value changes and projected flags on this account's items since the

@@ -100,6 +100,23 @@ def roli_of(account):
     return unprotect(account["roli_enc"]) if account.get("roli_enc") else None
 
 
+def set_routility(user_id, cookies):
+    """Store (encrypted) or clear (None) the account's RoUtility sign-in cookies, used to post trade ads there."""
+    accounts = load()
+    for a in accounts:
+        if a["user_id"] == user_id:
+            if cookies:
+                a["routility_enc"] = protect(cookies)
+            else:
+                a.pop("routility_enc", None)
+    save(accounts)
+
+
+def routility_of(account):
+    """The account's RoUtility sign-in cookies (a Cookie header), or None."""
+    return unprotect(account["routility_enc"]) if account.get("routility_enc") else None
+
+
 def secret_of(account):
     """The account's authenticator secret, or None."""
     return unprotect(account["secret_enc"]) if account.get("secret_enc") else None

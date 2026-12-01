@@ -30,6 +30,7 @@ import tour
 import twostep
 from bot import DAY, Bot, JsonStore, log, setup_logging, ui_log
 from browser_login import BrowserLogin
+from routility import RoUtility
 from roblox_api import RobloxClient, RobloxError, thumbnails
 
 PORT = 8765
@@ -883,7 +884,8 @@ def _ad_builder(st, names):
             f'<div class="adb" id="adb"><div class="ad-sides">'
             f'{side("offer", "You offer", "your items")}<div class="ad-hint" id="ad-offer-hint">Empty: your 4 most valuable '
             f'tradable items are offered.</div></div>'
-            f'{side("req", "You ask for", "items + tags")}<div class="ad-hint">Up to 4 items and tags together.</div></div>'
+            f'{side("req", "You ask for", "items + tags")}<div class="ad-hint">Up to 4 items and tags together. With '
+            f'Auto-pick what to ask for on, the bot picks the items for each ad and only the tags here are used.</div></div>'
             f'</div><div class="ad-pick"><div class="ad-bar"><div class="ad-tabs"><button type="button" data-tab="inv">Your items'
             f'</button><button type="button" data-tab="all">All items</button></div><input class="ad-q" autocomplete="off" '
             f'aria-label="Search items"><select class="ad-dem" aria-label="Minimum demand"><option value="-1">Any demand</option>'
@@ -1074,6 +1076,34 @@ def _roli_html(a, uid):
             f'<button class="ghost sm">Save</button></form>')
 
 
+ROUTILITY_LOGIN_URL = "https://routility.io/api/auth/roblox?next=%2Ftrade-ads"
+
+
+def _routility_html(a, uid):
+    """The account's RoUtility row: connected (trade ads can post there) or a button to connect."""
+    if a.get("routility_enc"):
+        return (f'<span class="pill live"><span class="dot"></span>RoUtility: connected</span>'
+                f'<span class="muted">RoUtility trade ads post from this account once they are turned on in Settings.</span>'
+                f'{post_form("/accounts/routility/remove", "Disconnect", "ghost sm", uid)}')
+    return (f'<span class="pill off"><span class="dot"></span>RoUtility: not connected</span>'
+            f'{post_form("/accounts/routility/browser", "Connect RoUtility", "sm", uid, title="Opens RoUtility in a fresh window: sign in with this Roblox account there and RoliTrade saves it")}')
+
+
+def save_routility(user_id, cookies):
+    """Check that these routility.io cookies are signed in as this Roblox account, then save them. (ok, message)"""
+    acc = next((a for a in accounts.load() if a["user_id"] == user_id), None)
+    if not acc:
+        return False, "No such account."
+    who = RoUtility(cookies).me()
+    if who is None:
+        return False, "not signed in to RoUtility yet"
+    if who[0] != str(user_id):
+        return False, (f"that RoUtility sign-in is the Roblox account {who[1] or who[0]}, not {acc['name']}. Sign in "
+                       f"with {acc['name']} instead")
+    accounts.set_routility(user_id, cookies)
+    return True, f"RoUtility connected for {acc['name']}. RoUtility trade ads use it from the next ad."
+
+
 def save_roli(user_id, token):
     token = token.strip().strip('"').strip()
     acc = next((a for a in accounts.load() if a["user_id"] == user_id), None)
@@ -1111,7 +1141,8 @@ def accounts_page(msg=""):
             f'{post_form("/accounts/check", "Check cookie", "ghost sm", uid)}'
             f'{post_form("/accounts/remove", "Remove", "danger sm", uid, confirm="Remove " + a["name"] + "?")}</div>'
             f'<div class="twostep">{two_step}</div>'
-            f'<div class="twostep">{_roli_html(a, uid)}</div></div>')
+            f'<div class="twostep">{_roli_html(a, uid)}</div>'
+            f'<div class="twostep">{_routility_html(a, uid)}</div></div>')
     listing = "".join(rows) or '<div class="empty">No accounts yet. Add one below.</div>'
     waiting = ('<div class="flash" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span>'
                f'{e(login.message)}</div>' if login.state == "waiting" else "")
@@ -1328,6 +1359,13 @@ def post_action(path, form):
         return "/accounts", login.start("https://www.rolimons.com/login", ("_RoliVerification", "rolimons.com"),
                                         "Verify your Roblox account on Rolimons",
                                         on_cookie=lambda token: (True, save_roli(uid, token)))
+    if path == "/accounts/routility/browser":
+        return "/accounts", login.start(ROUTILITY_LOGIN_URL, ("*", "routility.io"),
+                                        "Sign in to RoUtility with this Roblox account",
+                                        on_cookie=lambda cookies: save_routility(uid, cookies))
+    if path == "/accounts/routility/remove":
+        accounts.set_routility(uid, None)
+        return "/accounts", "RoUtility disconnected; RoUtility trade ads stop for this account."
     if path == "/accounts/roli/remove":
         accounts.set_roli(uid, None)
         return "/accounts", "Rolimons disconnected; trade ads stop for this account."

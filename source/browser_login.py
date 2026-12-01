@@ -1,6 +1,6 @@
-"""Sign in with a browser: open Chrome (or Edge) in a throwaway profile on a login page (Roblox, or Rolimons
-to connect trade ads), wait for you to log in, then read the site's login cookie over the browser's DevTools
-protocol.
+"""Sign in with a browser: open Chrome (or Edge) in a throwaway profile on a login page (Roblox, or Rolimons or
+RoUtility to connect trade ads), wait for you to log in, then read the site's login cookie over the browser's
+DevTools protocol.
 
 Your normal browser profile is never touched. The throwaway profile lives in a temp folder that is
 deleted afterwards, and the DevTools port listens on 127.0.0.1 only while the window is open.
@@ -131,7 +131,14 @@ def _call(ws, method, params=None, _ids=iter(range(1, 1 << 30))):
 
 
 def _cookie(ws, name, domain):
-    for c in _call(ws, "Storage.getCookies").get("cookies", []):
+    """The value of the cookie `name` on `domain`; with name "*", every cookie on that domain as a Cookie header
+    (for sites whose sign-in is more than one cookie, like RoUtility)."""
+    cookies = _call(ws, "Storage.getCookies").get("cookies", [])
+    if name == "*":
+        found = [f"{c['name']}={c['value']}" for c in cookies
+                 if c.get("domain", "").endswith(domain) and c.get("name") and c.get("value")]
+        return "; ".join(sorted(found)) or None
+    for c in cookies:
         if c.get("name") == name and c.get("domain", "").endswith(domain) and c.get("value"):
             return c["value"]
     return None

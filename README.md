@@ -69,7 +69,13 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
 
 ### Everything else
 
-- **Rolimons trade ads.** Posts ads for your accounts on a timer, with a builder for what to offer and ask for.
+- **Trade ads on Rolimons and RoUtility.** Posts ads for your accounts on a timer, with a builder for what to offer
+  and ask for. On RoUtility the bot takes down the ad it posted last before posting the next one, so they don't
+  pile up (ads you post yourself are left alone).
+- **Auto-pick what to ask for.** The bot can choose the ad's requested items from what it offers: items that make a
+  trade inside your gain bands, RAP limits and item counts, and pass every "what to ask for" filter (NFR list,
+  projected, demand, faces and gears...) and the sales checks. Copies your NFT list keeps are never offered, and
+  each ad gets a fresh pick.
 - **Discord alerts with pictures** of the trade when one is accepted or a good inbound arrives.
 - **Dashboard and Stats.** A live log of everything the bot does, your sends, accepts and value gained over time.
 - **Background-only mode.** Handles inbounds, counters and ads without sending new trades.
@@ -105,6 +111,8 @@ from the bot's next cycle. Hover the `?` next to a setting to see what it does, 
   `data/accounts.json`, so only your Windows user can read it. It is never sent to the RoliTrade server, and nobody
   else can see it, including the developer. The same goes for your authenticator secret. Never share
   `data/accounts.json`.
+- **Trade ad sign-ins stay with their site.** Your Rolimons verification and your RoUtility sign-in (if you connect
+  them) are stored the same encrypted way and are sent only to Rolimons and routility.io, to post your ads.
 - **Your IP address isn't saved.** The RoliTrade server uses it only in memory, to limit how many requests one
   address can make. It isn't written to the database or tied to your Roblox account.
 - **What the app does send to the RoliTrade server** (a shared helper every copy talks to, address in
