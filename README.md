@@ -5,8 +5,13 @@
 A Roblox limited trading bot for Windows. It finds people who own the items you want, builds trades that fit your
 settings, sends them, and handles the trades people send you, all while you're away.
 
-RoliTrade used to be a paid, subscription product. It's now free and open source, with every feature unlocked: no
-licence key and no paid tier. It has most of the features of trading bots that charge a subscription, if not more.
+I made this project because many other tradebots are upcharging an absurd amount for something very easy to make,
+so I decided to bundle up all the good features in every tradebot I could find, put them all into one and then 
+make it free for everyone! I have personally seen ~20k value growth just with this tool, and my friends who helped
+me test have seen similar results.
+
+Starring this repo would mean alot to me! I will continue to update this bot if it is required.
+For any questions, queries or concerns please reach out to me on discord: gamefang
 
 ## Features
 
