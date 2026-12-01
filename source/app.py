@@ -301,7 +301,8 @@ def release_popup():
         return ""
     notes = (f'<div class="muted" style="margin:10px 0 0;white-space:pre-line;max-height:220px;overflow:auto">'
              f'{e(rel["notes"])}</div>') if rel["notes"] else ""
-    seen = e(json.dumps({"t": TOKEN, "release_seen": rel["version"]}))
+    # JSON inside <script>: HTML escapes would not be decoded there, so only "<" is escaped (no "</script>" break-out)
+    seen = json.dumps({"t": TOKEN, "release_seen": rel["version"]}).replace("<", "\\u003c")
     return f"""<div class="relpop" id="relpop" role="dialog" aria-modal="true" aria-labelledby="relpop-h"><div class="panel">
 <h3 id="relpop-h" style="margin-top:0">RoliTrade {e(rel["version"])} is out</h3>
 <p style="margin:0">You have {e(config.VERSION)}. Download the new RoliTrade.exe from GitHub, close RoliTrade, and replace
