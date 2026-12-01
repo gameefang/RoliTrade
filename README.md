@@ -72,7 +72,7 @@ For any questions, queries or concerns please reach out to me on discord: gamefa
 - **Background-only mode.** Handles inbounds, counters and ads without sending new trades.
 - **Backup, import and export.** Your settings and trade history are backed up and restored after a reinstall.
   Settings can be exported to a file and shared.
-- **Automatic updates**, checked against a signature before they run.
+- **Update notice.** A popup tells you when a newer version is out on GitHub (nothing installs by itself).
 - **A guided tour** the first time you open it. The `?` button replays it.
 
   ![The first-run tour](docs/images/tour.jpg)
@@ -120,7 +120,7 @@ Windows, Python 3.11:
 
 ```
 python -m pip install -r source/requirements.txt
-python source/launcher.py
+python source/app.py
 ```
 
 ## Build the exe
@@ -136,7 +136,7 @@ The exe is written to `dist/RoliTrade.exe`.
 
 | Folder | What's in it |
 | --- | --- |
-| `source/` | The app. `launcher.py` is the entry point, `app.py` the local web UI, `bot.py` the trading loops, `engine.py` the trade rules, `config.py` the settings. |
+| `source/` | The app. `app.py` is the entry point and the local web UI, `bot.py` the trading loops, `engine.py` the trade rules, `config.py` the settings. |
 | `tools/` | `build_exe.py` builds the exe. |
 
 ## Licence

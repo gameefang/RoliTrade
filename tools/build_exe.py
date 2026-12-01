@@ -3,7 +3,7 @@
     python -m pip install -r source/requirements.txt pyinstaller
     python tools/build_exe.py
 
-Use Python 3.11 on Windows. The exe's entry point is source/launcher.py; config_defaults.cfg and the RoliTrade
+Use Python 3.11 on Windows. The exe's entry point is source/app.py; config_defaults.cfg and the RoliTrade
 server's certificate are bundled inside it. numpy and tkinter are left out: nothing uses them, and Pillow's optional
 numpy import would otherwise add about 12 MB."""
 import os
@@ -22,7 +22,7 @@ def main():
            "--distpath", os.path.join(ROOT, "dist"), "--workpath", WORK, "--specpath", WORK]
     for d in data:
         cmd += ["--add-data", d]
-    sys.exit(subprocess.call(cmd + ["launcher.py"], cwd=SOURCE))
+    sys.exit(subprocess.call(cmd + ["app.py"], cwd=SOURCE))
 
 
 if __name__ == "__main__":

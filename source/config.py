@@ -19,14 +19,12 @@ if "__compiled__" in globals():
     ROOT = os.path.dirname(os.path.abspath(sys.argv[0]))
     DEFAULTS_PATH = os.path.join(os.path.dirname(__file__), "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(os.path.dirname(__file__), "server_ca.crt")
-    RELAUNCH = [os.path.abspath(sys.argv[0])]
 elif getattr(sys, "frozen", False):
     # PyInstaller-built exe: your files (config.cfg, data/, logs/) live beside RoliTrade.exe; the defaults
     # schema and the RoliTrade server's certificate are bundled inside it (sys._MEIPASS is the exe's temporary unpack folder).
     ROOT = os.path.dirname(sys.executable)
     DEFAULTS_PATH = os.path.join(sys._MEIPASS, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(sys._MEIPASS, "server_ca.crt")
-    RELAUNCH = [sys.executable]
 else:
     # Running the .py files: they live in source/, and your files are in the folder above it
     # (the same ones RoliTrade.exe uses).
@@ -34,13 +32,7 @@ else:
     ROOT = os.path.dirname(SOURCE)
     DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
-    RELAUNCH = [sys.executable, os.path.join(SOURCE, "app.py")]
-# RELAUNCH: the command that starts RoliTrade again (used to restart it onto a downloaded code update)
-VERSION = "1.3.1"  # this code's version (code updates raise it without a new exe)
-EXE_VERSION = os.environ.get("ROLITRADE_EXE_VERSION", VERSION)  # the exe's, set by launcher.py
-CODE_ZIP = os.environ.get("ROLITRADE_CODE_ZIP")  # the code update in use, if any: its own defaults schema wins
-# A "new RoliTrade.exe is out" notice is only shown when its download link is on GitHub (the notice itself isn't signed).
-RELEASES_URL = "https://github.com/"
+VERSION = "1.3.2"  # compared with the newest GitHub release's tag (see releases.py)
 CONFIG_PATH = os.path.join(ROOT, "config.cfg")
 DATA_DIR = os.path.join(ROOT, "data")
 
@@ -149,6 +141,7 @@ HELP = {
     ("Who to trade with", "smart targeting"): "Accept Radar: traders who recently accepted a trade from any RoliTrade are checked first, before other owners of the items you'd ask for. To make this work, the Roblox user IDs of people who accept your bot's trades are shared with the RoliTrade server (nothing else about the trade). Off = nothing is shared and owners are checked in random order.",
     ("Who to trade with", "skip owners holding items for days"): "Accept Radar: skip owners who got every item you'd ask them for longer ago than this many days: people who've sat on their items that long rarely trade them. Blank = don't skip anyone for this.",
     ("Missing items", "decline inbounds missing items"): "Auto Sweep: decline inbound trades that ask for an item you no longer own, or offer one the sender no longer owns. Those trades can't go through anyway. Checked when an inbound arrives and every 10 minutes after.",
+    ("Privacy", "private mode"): "Don't contact the RoliTrade server at all: nothing is sent to it or fetched from it, so it never sees this PC's address, id, settings or trades. That turns off owner lists from the server, Accept Radar, shared trader info and cloud backup. The bot then finds traders mostly through Rolimons trade ads and people you've traded with, so it sends fewer trades. Roblox and Rolimons are still contacted (trading needs them), and so is GitHub to check for a new RoliTrade version. Turning this off again backs up your settings and completed trades as usual.",
     ("Variety", "balance upgrade downgrade"): "Only with Trade types on both. Balanced = with each trader, look first for whichever of upgrade or downgrade you've sent fewer of in the current daily-cap window (sending the other only if that one doesn't fit), and find traders for both evenly, so your big items get downgrades even when your small items make upgrades easy. Whichever fits best = take whichever fits best.",
 }
 for _n in range(1, 7):
@@ -275,6 +268,7 @@ LABELS = {
     ("Trade ads", "ad offer item ids"): "Items to offer",
     ("Trade ads", "ad request item ids"): "Items to ask for",
     ("Trade ads", "ad request tags"): "Tags to ask for",
+    ("Privacy", "private mode"): "Private mode (don't use the RoliTrade server)",
 }
 
 _T, _AC, _IT, _WA, _IM, _WT, _DA, _GB, _PI, _OC, _VA = (
@@ -355,6 +349,12 @@ LAYOUT = [
         ("What to alert on", [(_DA, "notify good inbound"), (_DA, "ping everyone on good inbounds"),
                               (_DA, "notify completed trades"), (_DA, "notify value changes")]),
     ]),
+    ("privacy", "Privacy", "What RoliTrade shares with its own server. By default the server gets this PC's id (a "
+     "one-way hash of its Windows machine id) and address, your settings and completed trades as a backup, the "
+     "Roblox ids of people who accept your trades, and public Rolimons info on traders. Your Roblox cookies, 2-step "
+     "secrets and Discord webhook never leave this PC.", [
+        ("Private mode", [("Privacy", "private mode")]),
+    ]),
     ("outbound", "Outbound canceller", "Re-checks the trades you've sent and cancels the ones that are no longer "
      "a good deal for you.", [
         ("Canceller", [(_OC, "enable outbound canceller"), (_OC, "cancel when item not owned"),
@@ -378,18 +378,11 @@ _defaults = None
 
 
 def defaults_text():
-    """config_defaults.cfg: from the code update in use (it may add settings), else the copy built into the exe.
-    Read once: a newer update downloaded while running replaces the zip on disk, and its settings belong to its
-    code, not to the code that's running."""
+    """config_defaults.cfg (the copy built into the exe), read once."""
     global _defaults
     if _defaults is None:
-        if CODE_ZIP:
-            import zipfile
-            with zipfile.ZipFile(CODE_ZIP) as z:
-                _defaults = z.read("config_defaults.cfg").decode("utf8")
-        else:
-            with open(DEFAULTS_PATH, encoding="utf8") as f:
-                _defaults = f.read()
+        with open(DEFAULTS_PATH, encoding="utf8") as f:
+            _defaults = f.read()
     return _defaults
 
 
@@ -543,7 +536,7 @@ def save_values(values):
 
 # Settings that belong to you, not to a trading setup: left out of exported and backed-up settings, and kept as
 # they are when settings are imported or restored.
-PERSONAL = {("Discord alerts", "webhook url")}
+PERSONAL = {("Discord alerts", "webhook url"), ("Privacy", "private mode")}
 # Settings an imported file (someone else's) never changes: each could give items or Robux away without you
 # looking (or is a list about your own items), so you set them yourself. Restoring your own cloud backup does change them.
 IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away first"),

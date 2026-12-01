@@ -538,8 +538,9 @@ class Bot:
         pool = self._owner_pool(client, rules, items, universe, offers)
         if not pool:
             return list(out), ad_note + "no item's owners could fit your offers"
-        self._status(name, f"Getting who owns {len(pool)} of the items you may ask for from the RoliTrade server...")
-        self.owners.sync(cloud.Cloud(), pool)
+        if not cloud.private():  # private mode: only the owner lists already saved on this PC are used
+            self._status(name, f"Getting who owns {len(pool)} of the items you may ask for from the RoliTrade server...")
+            self.owners.sync(cloud.Cloud(), pool)
         holders = [(u, since) for u, since in self.owners.holders(pool).items() if fresh(u)]
         random.shuffle(holders)  # not most-held first: those are mostly rich collectors your user filters rule out
         radar_note, radar = "", set()
@@ -667,7 +668,10 @@ class Bot:
 
     def _refresh_radar(self, rules, report=(), force=False):
         """Fetch Accept Radar's shared accepter list if it's older than RADAR_REFRESH_SECONDS (or force), reporting
-        these user ids (people who just accepted one of your bot's trades) on the way. Offline keeps the old list."""
+        these user ids (people who just accepted one of your bot's trades) on the way. Offline keeps the old list.
+        In private mode nothing is fetched or reported."""
+        if cloud.private():
+            return
         with self._radar_lock:
             if not (force or report) and time.time() - self._radar[0] < RADAR_REFRESH_SECONDS:
                 return
@@ -757,8 +761,9 @@ class Bot:
 
     def _load_shared(self, rules, ids):
         """Ask the server for its Rolimons info on these traders (sending the lookups this bot made since last time).
-        {user id: info} for the ones it knows; {} when it can't be reached (the bot then looks them up itself)."""
-        if not ids:
+        {user id: info} for the ones it knows; {} when it can't be reached or private mode is on (the bot then
+        looks them up itself)."""
+        if not ids or cloud.private():
             return {}
         with self._shared_lock:
             report, self._player_reports = self._player_reports, {}
@@ -795,7 +800,7 @@ class Bot:
         while True:
             try:
                 info = self.rolimons.player(their_id)
-                if info:
+                if info and not cloud.private():  # lookups made in private mode are never shared, even later
                     with self._shared_lock:
                         if len(self._player_reports) < MAX_PLAYER_REPORTS:
                             self._player_reports[their_id] = {

@@ -2,4 +2,3 @@ requests
 websocket-client
 Pillow>=10.1
 pywebview
-cryptography

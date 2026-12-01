@@ -25,17 +25,16 @@ import cloud
 import cloudsync
 import config
 import engine
+import releases
 import tour
 import twostep
-import updater
 from bot import DAY, Bot, JsonStore, log, setup_logging, ui_log
 from browser_login import BrowserLogin
 from roblox_api import RobloxClient, RobloxError, thumbnails
 
 PORT = 8765
 TOKEN = secrets.token_urlsafe(24)
-release = None  # a newer RoliTrade from the server, checked once at startup (see main)
-ui_state = None  # data/ui_state.json: {tour_done}, set up in main
+ui_state = None  # data/ui_state.json: {tour_done, release_seen}, set up in main
 in_browser = False  # the UI is in a browser tab (no window of its own), so the page needs its own Quit button
 THUMB_RETRY_SECONDS = 600
 bot = None
@@ -98,6 +97,9 @@ button:hover{filter:brightness(1.07)}button:active{transform:translateY(1px)}
 button.ghost{background:var(--panel);color:var(--fg);border-color:var(--line2)}button.ghost:hover{background:var(--panel2);filter:none}
 button.danger{background:var(--neg);color:#fff}button.wide{width:100%}button.sm{padding:8px 13px;font-size:13.5px;border-radius:10px}
 form.inline{display:inline}
+.btn:hover{filter:brightness(1.07);text-decoration:none}
+.relpop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:20px;background:rgba(5,10,16,.55)}
+.relpop .panel{width:min(520px,100%);margin:0}
 .pill{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;padding:6px 12px;border-radius:999px;background:var(--panel2);color:var(--fg2);border:1px solid var(--line)}
 .pill.live{color:var(--pos);background:var(--pos-soft);border-color:transparent}.pill.live .dot{background:var(--pos);box-shadow:0 0 0 4px var(--pos-soft);animation:pulse 1.6s infinite}
 .pill.off .dot{background:var(--muted)}
@@ -280,10 +282,6 @@ def page(title, active, body, msg=""):
                else post_form("/bot/start", "Start trading", "", {**back, "mode": "trade"})
                + post_form("/bot/start", "Background only", "ghost", {**back, "mode": "inbound"},
                            title="Only alerts, counters and the outbound canceller. No new trades are sent."))
-    if not msg and ui_state.data.get("notice"):  # e.g. why RoliTrade just restarted itself
-        with ui_state.lock:
-            msg = ui_state.data.pop("notice", "")
-        ui_state.save()
     flash = f'<div class="flash">{e(msg)}</div>' if msg else ""
     quit_button = post_form("/quit", "Quit", "ghost sm", confirm="Quit RoliTrade? Any running accounts stop.",
                             title="Stops RoliTrade (closing this tab doesn't)") if in_browser else ""
@@ -292,7 +290,30 @@ def page(title, active, body, msg=""):
             f'<header class="topbar"><div class="brand"><div class="logo">{LOGO}</div>RoliTrade'
             f'<span class="ver">v{config.VERSION}</span></div><nav class="tabs-main">{nav}</nav>'
             f'<div class="run">{pill}{control}{quit_button}<button class="ghost helpbtn" id="tour-help" title="Show me around">?</button></div></header>'
-            f'<main>{flash}{body}</main>{tour.html(TOKEN, ui_state.data)}</body></html>')
+            f'<main>{flash}{body}</main>{tour.html(TOKEN, ui_state.data)}{release_popup()}</body></html>')
+
+
+def release_popup():
+    """A popup saying a newer RoliTrade is out on GitHub, shown once per version (not over the first-run tour).
+    Closing it, or opening the download page, remembers that version; the Dashboard notice stays until you update."""
+    rel = releases.latest
+    if not rel or ui_state.data.get("release_seen") == rel["version"] or not ui_state.data.get("tour_done"):
+        return ""
+    notes = (f'<div class="muted" style="margin:10px 0 0;white-space:pre-line;max-height:220px;overflow:auto">'
+             f'{e(rel["notes"])}</div>') if rel["notes"] else ""
+    seen = e(json.dumps({"t": TOKEN, "release_seen": rel["version"]}))
+    return f"""<div class="relpop" id="relpop" role="dialog" aria-modal="true" aria-labelledby="relpop-h"><div class="panel">
+<h3 id="relpop-h" style="margin-top:0">RoliTrade {e(rel["version"])} is out</h3>
+<p style="margin:0">You have {e(config.VERSION)}. Download the new RoliTrade.exe from GitHub, close RoliTrade, and replace
+the old exe with it. Your settings, accounts and history stay.</p>{notes}
+<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+<button type="button" class="ghost" data-close>Not now</button>
+<a class="btn" href="{e(rel["url"])}" target="_blank" rel="noopener" data-close>Open the download page</a></div></div></div>
+<script>(()=>{{const p=document.getElementById('relpop'),seen={seen};
+const close=()=>{{p.remove();fetch('/ui/state',{{method:'POST',body:new URLSearchParams(seen)}});}};
+p.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',close));
+document.addEventListener('keydown',ev=>{{if(ev.key==='Escape'&&p.isConnected)close();}});
+p.querySelector('[data-close]').focus();}})();</script>"""
 
 
 def post_form(action, label, cls="", fields=None, confirm=None, title=None):
@@ -356,16 +377,13 @@ def prompts_html():
 
 
 def update_html():
-    if updater.state["ready"]:
-        return (f'<div class="prompt"><b>RoliTrade {e(updater.state["ready"])} is ready</b> (you\'re on {config.VERSION}). '
-                f'Restart RoliTrade to use it{": running accounts stop and you start them again" if bot.running else ""}. '
-                f'{post_form("/update/restart", "Restart now", "sm")}</div>')
-    if not release or not str(release.get("download", "")).startswith(config.RELEASES_URL):
+    """The Dashboard's reminder while a newer RoliTrade is out on GitHub (see release_popup)."""
+    rel = releases.latest
+    if not rel:
         return ""
-    notes = f'<div class="muted" style="margin-top:4px;white-space:pre-line">{e(release.get("notes", ""))}</div>' if release.get("notes") else ""
-    return (f'<div class="prompt"><b>RoliTrade {e(release["version"])} is out</b> (you have {config.VERSION}). '
-            f'<a href="{e(release.get("download", ""))}" target="_blank" rel="noopener">Download it</a>, close RoliTrade, '
-            f'and replace RoliTrade.exe with the new one. Your settings, accounts and history stay.{notes}</div>')
+    return (f'<div class="prompt"><b>RoliTrade {e(rel["version"])} is out</b> (you have {config.VERSION}). '
+            f'<a href="{e(rel["url"])}" target="_blank" rel="noopener">Download it from GitHub</a>, close RoliTrade, '
+            f'and replace RoliTrade.exe with the new one. Your settings, accounts and history stay.</div>')
 
 
 def tile(label, value, context, color):
@@ -952,7 +970,7 @@ def custom_values_html():
 
 PAGE_DOTS = ("var(--t-sent)", "var(--t-good)", "var(--t-counter)", "var(--pos)", "#5865f2", "var(--neg)", "var(--muted)")
 
-BACKUP_INTRO = ("Your settings are backed up to the RoliTrade server for this PC every time you save, so a "
+BACKUP_INTRO = ("Unless private mode is on, your settings are backed up to the RoliTrade server for this PC every time you save, so a "
                 "reinstall can pick up where you left off. Export makes a settings file you can keep, move to another "
                 "PC or send to a friend; Import loads one. Your Discord webhook is never included, and stays as it "
                 "is when you restore or import.")
@@ -960,17 +978,25 @@ BACKUP_INTRO = ("Your settings are backed up to the RoliTrade server for this PC
 
 def backup_html():
     st = cloudsync.state()
-    if st.get("config_error"):
-        status = f'<span class="pill bad"><span class="dot"></span>last backup failed</span><span class="muted">{e(st["config_error"])}</span>'
-    elif st.get("config_at"):
-        status = f'<span class="pill live"><span class="dot"></span>backed up</span><span class="muted">{ago(st["config_at"])}</span>'
+    if cloud.private():
+        cloud_card = ('<div class="card"><h3>Cloud backup</h3><div style="padding:6px 20px 18px">'
+                      '<div class="twostep"><span class="pill off"><span class="dot"></span>off: private mode</span>'
+                      '<span class="muted">Nothing is backed up to the RoliTrade server while private mode is on '
+                      '(Settings → Privacy). Export below still makes a settings file you keep yourself.</span>'
+                      '</div></div></div>')
     else:
-        status = '<span class="pill off"><span class="dot"></span>not backed up yet</span><span class="muted">Saving your settings makes the first backup.</span>'
-    return f"""<div class="card"><h3>Cloud backup</h3><div style="padding:6px 20px 18px">
+        if st.get("config_error"):
+            status = f'<span class="pill bad"><span class="dot"></span>last backup failed</span><span class="muted">{e(st["config_error"])}</span>'
+        elif st.get("config_at"):
+            status = f'<span class="pill live"><span class="dot"></span>backed up</span><span class="muted">{ago(st["config_at"])}</span>'
+        else:
+            status = '<span class="pill off"><span class="dot"></span>not backed up yet</span><span class="muted">Saving your settings makes the first backup.</span>'
+        cloud_card = f"""<div class="card"><h3>Cloud backup</h3><div style="padding:6px 20px 18px">
 <div class="twostep" style="margin-bottom:14px">{status}</div>
 <div style="display:flex;gap:8px;flex-wrap:wrap">{post_form("/backup/now", "Back up now", "ghost sm")}
 {post_form("/backup/restore", "Restore from cloud", "ghost sm", confirm="Replace your settings and custom values with your cloud backup? Your current settings file is kept as config.cfg.bak.")}</div>
-<p class="muted" style="margin-bottom:0;font-size:12.5px">Your completed trades are backed up too, and come back on the Stats page after a reinstall.</p></div></div>
+<p class="muted" style="margin-bottom:0;font-size:12.5px">Your completed trades are backed up too, and come back on the Stats page after a reinstall.</p></div></div>"""
+    return f"""{cloud_card}
 <div class="card"><h3>Import / export</h3><div style="padding:6px 20px 18px">
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{post_form("/settings/export", "Export settings", "ghost sm")}
 <form class="inline" id="importf" method="post" action="/settings/import"><input type="hidden" name="t" value="{TOKEN}">
@@ -1253,10 +1279,6 @@ def post_action(path, form):
     if path == "/open/data":
         os.startfile(config.ROOT)  # the folder with config.cfg, data/ and logs/
         return "/", ""
-    if path == "/update/restart" and updater.state["ready"]:
-        threading.Thread(target=restart_app, args=(f"RoliTrade restarted to use version {updater.state['ready']}.",),
-                         daemon=True).start()
-        return "/", "Restarting RoliTrade..."
     if path == "/inbounds/recheck":
         return "/", bot.recheck_inbounds()
     if path == "/2sv/submit":
@@ -1386,11 +1408,13 @@ class Handler(BaseHTTPRequestHandler):
         form = parse_qs(self.rfile.read(length).decode(), keep_blank_values=True)
         if not secrets.compare_digest(form.get("t", [""])[0], TOKEN):
             return self._send("Bad or missing form token. Reload the page.", "text/plain", 403)
-        if urlparse(self.path).path == "/ui/state":  # the tour finished, sent in the background
-            if "tour_done" in form:
-                with ui_state.lock:
+        if urlparse(self.path).path == "/ui/state":  # the tour finished or the release popup closed, in the background
+            with ui_state.lock:
+                if "tour_done" in form:
                     ui_state.data["tour_done"] = form["tour_done"][0] == "1"
-                ui_state.save()
+                if "release_seen" in form:
+                    ui_state.data["release_seen"] = form["release_seen"][0][:20]
+            ui_state.save()
             return self._send("", "text/plain", 204)
         try:
             back, msg = post_action(urlparse(self.path).path, form)
@@ -1483,8 +1507,6 @@ def main():
     global bot, ui_state, in_browser
     _preflight()
     setup_logging()
-    if config.CODE_ZIP:
-        log.info(f"Running code update {config.VERSION} (RoliTrade.exe {config.EXE_VERSION}).")
     bot = Bot()
     ui_state = JsonStore("ui_state.json", {})
     server = None
@@ -1498,9 +1520,8 @@ def main():
         raise SystemExit(f"No free port between {PORT} and {PORT + 19}.")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=_check_release, daemon=True).start()
     threading.Thread(target=cloudsync.sync_at_start, args=(bot.activity,), daemon=True).start()
-    updater.start(log)
+    releases.start(log)
     if not _open_window(url):
         in_browser = True
         log.info(f"RoliTrade UI at {url} (Ctrl+C to quit)")
@@ -1513,28 +1534,6 @@ def main():
     log.info("Shutting down.")
     for t in bot.threads:  # let each account finish its step and save what it has scanned
         t.join(timeout=15)
-
-
-def restart_app(notice):
-    """Stop every account, wait for them, then start RoliTrade again (which loads any downloaded code update).
-    The new window shows the notice."""
-    with ui_state.lock:
-        ui_state.data["notice"] = notice
-    ui_state.save()
-    bot.stop()
-    for t in bot.threads:
-        t.join(timeout=20)
-    log.warning(f"Restarting RoliTrade: {notice}")
-    logging.shutdown()
-    subprocess.Popen(config.RELAUNCH, cwd=config.ROOT, close_fds=True,
-                     env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},  # a fresh copy, not a child of this one
-                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
-    os._exit(0)
-
-
-def _check_release():
-    global release
-    release = cloud.newer_release()
 
 
 def _open_window(url):

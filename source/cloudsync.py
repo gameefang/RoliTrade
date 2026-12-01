@@ -6,7 +6,8 @@ Settings page puts the last backup back.
 
 Trade history: completed trades are uploaded as they happen, and when RoliTrade starts it pulls any stored on the
 server that this PC doesn't have (after a reinstall, say), so the Stats page keeps your whole history.
-Nothing here ever stops trading: when the server can't be reached, the next save or start tries again."""
+Nothing here ever stops trading: when the server can't be reached, the next save or start tries again.
+In private mode (Settings → Privacy) nothing is uploaded or downloaded."""
 import json
 import logging
 import os
@@ -53,6 +54,8 @@ def _update(**changes):
 def backup_soon(rolimons):
     """Upload the settings PUSH_DELAY_SECONDS from now (restarting the wait if called again meanwhile)."""
     global _timer
+    if cloud.private():
+        return
     with _lock:
         if _timer is not None:
             _timer.cancel()
@@ -63,6 +66,8 @@ def backup_soon(rolimons):
 
 def backup_now(rolimons):
     """Upload the settings and custom values. Returns an error message, or None when backed up."""
+    if cloud.private():
+        return "private mode is on (Settings → Privacy), so nothing is sent to the RoliTrade server"
     body = json.dumps({"config": config.export_text(), "custom_values": rolimons.custom_values()})
     try:
         at = cloud.Cloud().save_config(body)
@@ -78,6 +83,8 @@ def backup_now(rolimons):
 def restore(rolimons):
     """Replace your settings and custom values with the cloud backup (personal settings stay as they are).
     Returns a message for the Settings page."""
+    if cloud.private():
+        return "Private mode is on (Settings → Privacy), so the RoliTrade server isn't contacted. Turn it off to restore."
     try:
         found = cloud.Cloud().load_config()
     except (requests.RequestException, ValueError, KeyError):
@@ -103,6 +110,8 @@ def restore(rolimons):
 
 def push_history(activity):
     """Upload completed trades not uploaded yet (all of them the first time). Safe to call from any thread."""
+    if cloud.private():
+        return
     with _history_lock:
         pushed = state().get("history_pushed", -1)
         with activity.lock:
@@ -119,6 +128,8 @@ def push_history(activity):
 
 def pull_history(activity):
     """Add completed trades stored on the server that this PC doesn't have. Returns how many were added."""
+    if cloud.private():
+        return 0
     added = 0
     with _history_lock:
         seq = state().get("history_seq", 0)
@@ -170,5 +181,7 @@ def _merge(activity, recs):
 
 def sync_at_start(activity):
     """On start (in the background): back up any trades not uploaded yet, then fetch ones this PC is missing."""
+    if cloud.private():
+        return
     push_history(activity)
     pull_history(activity)
