@@ -32,7 +32,7 @@ else:
     ROOT = os.path.dirname(SOURCE)
     DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
-VERSION = "1.3.2"  # compared with the newest GitHub release's tag (see releases.py)
+VERSION = "1.3.3"  # compared with the newest GitHub release's tag (see releases.py)
 CONFIG_PATH = os.path.join(ROOT, "config.cfg")
 DATA_DIR = os.path.join(ROOT, "data")
 
@@ -73,7 +73,7 @@ HELP = {
     ("Item types", "trade for rares"): "Allow asking for items Rolimons marks as rare.",
     ("Item types", "trade for faces"): "Allow asking for faces.",
     ("Item types", "trade for gears"): "Allow asking for gears.",
-    ("What to ask for", "nft"): "Not For Trade: comma-separated asset IDs of your items the bot must never offer.",
+    ("What to ask for", "nft"): "Not For Trade: comma-separated asset IDs of your items the bot must never offer. Add :N after an ID to keep only N copies and let the extra copies be traded, e.g. 10159600649:1 keeps one (copies on hold count as kept first, then the lowest serials).",
     ("What to ask for", "nfr"): "Not For Receive: comma-separated asset IDs the bot must never ask for.",
     ("What to ask for", "minimum valued item demand"): "Valued items you ask for need at least this Rolimons demand (0 terrible .. 4 amazing).",
     ("What to ask for", "minimum valued portion in request"): "Share (0-1) of the requested value that must come from valued items, not RAP-only ones.",
@@ -134,7 +134,7 @@ HELP = {
     ("Auto-accept", "max accepts per day"): "Accept at most this many trades per account in any 24 hours. Past that, good inbounds are only alerted.",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
     ("Trade ads", "minutes between ads"): "Wait this long between ads (Rolimons allows one every 15 minutes, and about 55 a day; the bot stops at 50).",
-    ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Blank = your 4 most valuable tradable items (NFT items are never offered).",
+    ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Blank = your 4 most valuable tradable items (copies your NFT list keeps are never offered).",
     ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Items and tags together: at most 4.",
     ("Trade ads", "ad request tags"): "What to ask for besides items, comma-separated: any, demand, rares, robux, upgrade, downgrade, rap, wishlist, projecteds, adds.",
     ("Variety", "max same request item per run"): "Ask for the same item in at most this many trades per run.",

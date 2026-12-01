@@ -465,8 +465,9 @@ class Bot:
     def _offers(self, client, rules, items, mine=None):
         """(offer index, number of offerable items) from this account's inventory (fetched unless given)."""
         mine = client.tradable_items(client.user_id) if mine is None else mine
+        held = rules.held_back(mine)
         pairs = [(i, items.get(i["asset_id"])) for i in mine]
-        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it)]
+        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it, held)]
         return (engine.build_offers(rules, pairs) if pairs else {}), len(pairs)
 
     def _pick_clean(self, client, rules, offers, pairs, requested, kinds=None):
@@ -894,8 +895,9 @@ class Bot:
             self._status(name, f"Trade ads: {AD_DAILY_CAP} posted in the last 24 hours, next at "
                                f"{time.strftime('%H:%M', time.localtime(self._next_ad[name]))}.", "inbound")
             return
+        held = rules.held_back(cache.mine)
         pairs = [(i, it) for i, it in _pairs(cache.mine, cache.items)
-                 if it is not None and not i["on_hold"] and i["asset_id"] not in rules.nft]
+                 if it is not None and not i["on_hold"] and i["ciid"] not in held]
         if rules.ad_offer_ids:
             pairs = [p for p in pairs if p[1].asset_id in rules.ad_offer_ids]
         pairs = sorted(pairs, key=lambda p: p[1].worth, reverse=True)[:4]
@@ -1063,7 +1065,7 @@ class Bot:
                     self._mark(client, "inbound", d["id"])
                     continue
             # with auto-accept on, why this one is left for you (None = it will be accepted)
-            held_back = self._accept_block(client, name, rules, d, ev, theirs, notes) if good and rules.auto_accept else None
+            held_back = self._accept_block(client, name, rules, d, ev, theirs, notes, cache) if good and rules.auto_accept else None
             if good and d["id"] not in notified:
                 rec = self._record("good_inbound", client, name, d["id"], d["partner_id"], d["partner_name"],
                                    mine, theirs, ev, d["mine"]["robux"], d["theirs"]["robux"], notes, review=held_back)
@@ -1169,7 +1171,7 @@ class Bot:
                 notes.append(f"{it.name}: {v.inflated}")
         return True, notes, their_now, None
 
-    def _accept_block(self, client, name, rules, d, ev, theirs, notes):
+    def _accept_block(self, client, name, rules, d, ev, theirs, notes, cache):
         """Why auto-accept leaves this good inbound (already vetted: both sides still own their items, nothing
         projected) for you to decide, or None if it clears the accept bands and the stricter checks."""
         lo, hi = rules.accept_bands[ev[0]]
@@ -1178,8 +1180,8 @@ class Bot:
                     f"({lo:+g}% {'and up' if hi == math.inf else f'to {hi:+g}%'})")
         if d["mine"]["robux"]:
             why = "you'd give Robux"
-        elif any(i["asset_id"] in rules.nft for i in d["mine"]["items"]):
-            why = "it asks for an item on your NFT list"
+        elif rules.held_back(cache.mine) & {i["ciid"] for i in d["mine"]["items"]}:
+            why = "it asks for a copy your NFT list keeps"
         elif notes:
             why = "an item you'd get may be inflated"
         else:

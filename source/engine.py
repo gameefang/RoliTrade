@@ -126,7 +126,7 @@ class Rules:
         self.trade_for_faces = st.bool(FG, "trade for faces")
         self.trade_for_gears = st.bool(FG, "trade for gears")
 
-        self.nft = st.ids(FI, "nft")
+        self.nft = _nft_list(st.raw(FI, "nft"))  # {asset id: copies to keep, None = every copy}
         self.nfr = st.ids(FI, "nfr")
         self.min_demand = st.int(FI, "minimum valued item demand")
         self.min_valued_portion = st.float(FI, "minimum valued portion in request")
@@ -290,8 +290,24 @@ class Rules:
 
     # ---- items ----
 
-    def offerable(self, inst, item):
-        return item is not None and item.worth > 0 and not inst["on_hold"] and inst["asset_id"] not in self.nft
+    def offerable(self, inst, item, held):
+        """Whether this copy of yours may go in a trade; held is held_back(your inventory)."""
+        return item is not None and item.worth > 0 and not inst["on_hold"] and inst["ciid"] not in held
+
+    def held_back(self, instances):
+        """The ciids of your copies the NFT list keeps out of every trade: all copies of an "ID" entry, N copies of
+        an "ID:N" one. Copies on hold are counted as kept first (they can't be traded anyway), then the lowest
+        serials, so the same copies stay kept from one check to the next and only spare copies are ever offered."""
+        copies = {}
+        for inst in instances:
+            if inst["asset_id"] in self.nft:
+                copies.setdefault(inst["asset_id"], []).append(inst)
+        held = set()
+        for aid, insts in copies.items():
+            keep = self.nft[aid]
+            insts.sort(key=lambda i: (not i["on_hold"], i.get("serial") or math.inf, str(i["ciid"])))
+            held.update(i["ciid"] for i in (insts if keep is None else insts[:keep]))
+        return held
 
     def request_reject(self, item, asset_type):
         """Why this item may not be asked for, or None if it may."""
@@ -371,6 +387,22 @@ AD_TAGS = ("any", "demand", "rares", "robux", "upgrade", "downgrade", "rap", "wi
 
 def _or_inf(v):
     return math.inf if v is None else v
+
+
+def _nft_list(text):
+    """The NFT setting, {asset id: copies to keep, None = every copy}: "ID" keeps every copy of that item,
+    "ID:N" keeps N copies and lets the rest be traded. Raises ValueError on anything else."""
+    out = {}
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        aid, colon, keep = (x.strip() for x in part.partition(":"))
+        if not aid.isdigit() or (colon and not keep.isdigit()):
+            raise ValueError(f"Never offer (NFT): {part!r} should be an item ID, or ID:copies to keep "
+                             f"(like 10159600649:1)")
+        out[aid] = int(keep) if colon else None
+    return out
 
 
 def _combos(pairs, size):
