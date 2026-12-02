@@ -229,6 +229,8 @@ font-weight:500;text-align:center;align-items:center;min-width:0}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);margin-bottom:18px}
 .card h3{display:flex;align-items:center;gap:10px;font:700 18px/1.3 var(--head);margin:0;padding:20px 24px 4px}
 .card h3::before{content:"";width:4px;height:18px;border-radius:2px;background:linear-gradient(var(--accent),var(--accent2))}
+.card.warn{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 8%,var(--panel))}.card.warn h3::before{background:var(--warn)}
+.card.warn .note{margin:12px 24px 0;font-weight:600}
 .fgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 26px;padding:14px 24px 24px}
 .field{display:flex;flex-direction:column;gap:7px;min-width:0}.field.wide{grid-column:1/-1}
 .field .lbl{display:flex;align-items:center;gap:7px;font-weight:600;font-size:14.5px}
@@ -356,11 +358,24 @@ def ago(ts):
     return "just now"
 
 
+_daily_cap = (None, 100)  # (config.cfg's modified time, the cap read from it)
+
+
 def daily_cap():
+    """The daily send limit from the settings. Worked out again only when config.cfg changes: the dashboard asks
+    every few seconds, and building the whole rule set each time was most of that poll's work."""
+    global _daily_cap
     try:
-        return engine.Rules(config.Settings()).daily_cap
-    except (ValueError, KeyError):
-        return 100
+        stamp = os.stat(config.CONFIG_PATH).st_mtime_ns
+    except OSError:
+        stamp = 0
+    if _daily_cap[0] != stamp:
+        try:
+            cap = engine.Rules(config.Settings()).daily_cap
+        except (ValueError, KeyError):
+            cap = 100
+        _daily_cap = (stamp, cap)
+    return _daily_cap[1]
 
 
 def prompts_html():
@@ -708,7 +723,7 @@ const split=v=>v.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
 let offer=split(inOffer.value),req=split(inReq.value),tags=split(inTags.value).filter(t=>TAG[t]);
 let tab='inv',data=null,loading=false,q='',minDemand=-1,hideProj=false;const thumbs={};
 const $=s=>box.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmt=n=>(n||0).toLocaleString(),worth=it=>it.value>0?it.value:it.rap;
+const fmt=n=>(+n||0).toLocaleString(),worth=it=>it.value>0?it.value:it.rap;
 const info=id=>(data&&data.byId[id])||{id,name:'Item '+id,value:0,rap:0,demand:-1};
 const img=id=>thumbs[id]?`<img src="${esc(thumbs[id])}" alt="" loading="lazy">`:'<div class="ph"></div>';
 function save(){inOffer.value=offer.join(',');inReq.value=req.join(',');inTags.value=tags.join(',');
@@ -736,7 +751,7 @@ function results(){
  if(tab==='all')list=list.slice().sort((a,b)=>(words&&b.acr.toLowerCase()===words)-(words&&a.acr.toLowerCase()===words)||worth(b)-worth(a)).slice(0,72);
  if(!list.length)return `<div class="ad-msg">${tab==='inv'?(data.inventory.length?'No items match.':'No tradable items found on your enabled accounts.'):'No items match. Try another name or acronym.'}</div>`;
  const chosen=new Set(tab==='inv'?offer:req);
- return list.map(it=>`<button type="button" class="ad-item${chosen.has(it.id)?' on':''}" data-add="${it.id}" title="${esc(it.name)}">${img(it.id)}
+ return list.map(it=>`<button type="button" class="ad-item${chosen.has(it.id)?' on':''}" data-add="${esc(it.id)}" title="${esc(it.name)}">${img(it.id)}
   ${it.hold?'<em>ON HOLD</em>':it.projected?'<em class="pj">PROJ</em>':''}<b>${esc(it.name)}</b>
   <span>${it.value>0?'Value '+fmt(it.value):'RAP-only'}<br>RAP ${fmt(it.rap)}</span></button>`).join('');}
 function grid(){$('.ad-grid').innerHTML=results();loadThumbs();}
@@ -1019,6 +1034,9 @@ CUSTOM_INTRO = ("Count items at your own value instead of Rolimons', everywhere:
 
 def settings_page(msg=""):
     st = config.Settings()
+    if st.broken and not msg:
+        msg = (f"config.cfg can't be read ({st.broken}), so the bot won't trade and this page shows the defaults. "
+               f"Fix the file, or press Save here to replace it (the unreadable file is kept as config.cfg.bad).")
     defaults = {(section, key): d for section, keys in config.load_schema() for key, d in keys}
     names = (f"f{i}" for i in itertools.count())
     nav, pages = [], []
@@ -1039,7 +1057,9 @@ def settings_page(msg=""):
                 cid = "tiers-on" if f == ("RAP sum tiers", "enable rap sum tiers") else None
                 rows.append(_field(next(names), section, key, defaults[f],
                                    st.p.get(section, key, fallback=defaults[f]).strip(), cid))
-            html_cards.append(f'<section class="card"><h3>{e(card_title)}</h3>'
+            warning = config.CARD_WARNINGS.get(card_title)
+            note = f'<p class="note">{e(warning)}</p>' if warning else ""
+            html_cards.append(f'<section class="card{" warn" if warning else ""}"><h3>{e(card_title)}</h3>{note}'
                               f'<div class="fgrid">{"".join(rows)}</div></section>')
         pages.append(f'<div class="spage" data-p="{pid}"><div class="intro">{e(intro)}</div>{"".join(html_cards)}</div>')
     nav.insert(len(nav) - 1, '<button type="button" data-p="custom"><span class="dot" style="background:var(--warn)"></span>'
@@ -1179,14 +1199,13 @@ def save_settings(form):
         if field.endswith(".k"):
             section, key = json.loads(spec[0])
             values[(section, key)] = form.get(field[:-2], [""])[-1]  # a ticked switch sends False then True
-    st = config.Settings()
-    before = {f: st.raw(*f) for f in values if st.p.has_option(*f)}
-    config.save_values(values)
+    st = config.Settings(values)
+    st.broken = None  # saving is how an unreadable config.cfg gets replaced
     try:
-        engine.Rules(config.Settings())
+        engine.Rules(st)  # checked before anything is written: a running bot never sees a bad value
     except (ValueError, KeyError) as err:
-        config.save_values(before)  # a running bot re-reads the file every cycle and would stop on a bad value
         return f"Not saved, fix this first: {err}"
+    config.save_values(values)
     return "Settings saved."
 
 
@@ -1203,13 +1222,10 @@ def export_settings():
 
 def import_settings(text):
     try:
-        n = config.import_text(text, keep=config.IMPORT_KEEP)
-    except ValueError as err:
-        return str(err)
-    try:
+        n = config.import_text(text, keep=config.IMPORT_KEEP, check=engine.Rules)
         rules = engine.Rules(config.Settings())
     except (ValueError, KeyError) as err:
-        return f"Imported {n} settings, but the bot will refuse to run until this is fixed: {err}"
+        return f"Not imported, nothing was changed: {err}"
     # a shared file can still be set to overpay: point it out before anything is sent
     odd = [f"{k} trades go as low as {lo:+g}%" for k, (lo, _) in rules.bands.items()
            if lo < (-10 if k == "upgrade" else 0)]
@@ -1321,7 +1337,8 @@ def post_action(path, form):
         return "/settings", save_settings(form)
     if path == "/settings/reset":
         config.reset_to_defaults()
-        return "/settings", "Settings reset to defaults (old file saved as config.cfg.bak)."
+        return "/settings", ("Settings reset to defaults (old file saved as config.cfg.bak). Your Discord webhook "
+                             "and private mode were kept.")
     if path == "/settings/export":
         return "/settings", export_settings()
     if path == "/settings/import":
@@ -1443,7 +1460,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._host_ok():
             return self._send("Bad host", "text/plain", 403)
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= 2_000_000:  # the biggest real form (an imported settings file) is far smaller
+            return self._send("Too large", "text/plain", 413)
         form = parse_qs(self.rfile.read(length).decode(), keep_blank_values=True)
         if not secrets.compare_digest(form.get("t", [""])[0], TOKEN):
             return self._send("Bad or missing form token. Reload the page.", "text/plain", 403)
@@ -1510,8 +1532,8 @@ def _preflight():
     kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     name = "RoliTrade-" + hashlib.sha256(low.encode()).hexdigest()[:24]
     _instance = kernel.CreateMutexW(None, False, name)
-    # a copy that's restarting itself (an update) still holds it for a few seconds: wait for that, then give up
-    if _instance and kernel.WaitForSingleObject(_instance, 25000) not in (0, 0x80):
+    # a copy that was just closed can hold it for a moment while it finishes: wait briefly for that, then give up
+    if _instance and kernel.WaitForSingleObject(_instance, 3000) not in (0, 0x80):
         _fatal("RoliTrade is already running from this folder.\n\nLook for its window on the taskbar. "
                "If you just closed it, give it a few seconds to finish and try again.")
 
@@ -1556,7 +1578,7 @@ def main():
         except OSError:
             continue
     if server is None:
-        raise SystemExit(f"No free port between {PORT} and {PORT + 19}.")
+        _fatal(f"RoliTrade couldn't start: every port from {PORT} to {PORT + 19} on this PC is in use by other programs.")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=cloudsync.sync_at_start, args=(bot.activity,), daemon=True).start()

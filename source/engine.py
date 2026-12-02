@@ -57,6 +57,9 @@ class Rules:
     """All RoliTrade settings, read and validated once per cycle."""
 
     def __init__(self, st):
+        if getattr(st, "broken", None):
+            raise ValueError(f"config.cfg can't be read ({st.broken}). Fix the file, or open Settings and press Save "
+                             f"to start again from the defaults (the unreadable file is kept as config.cfg.bad)")
         mode = st.text(T, "trade mode").lower()
         if mode not in ("both", "upgrade", "downgrade"):
             raise ValueError(f"[{T}] trade mode must be both, upgrade or downgrade, got {mode!r}")
@@ -160,6 +163,13 @@ class Rules:
             "downgrade": (st.float(AA, "accept downgrade min"), _or_inf(st.opt_float(AA, "accept downgrade max"))),
         }
         self.max_accepts_per_day = st.int(AA, "max accepts per day")
+
+        AD = "Anti-double trade"  # while on, the bot does nothing but watch for this person's winning inbound
+        self.anti_double = st.bool(AD, "anti double trade")
+        self.anti_double_user = st.text(AD, "watch username").lstrip("@").lower()
+        self.anti_double_min = st.float(AD, "minimum win pct")
+        if self.anti_double and not self.anti_double_user:
+            raise ValueError(f"[{AD}] give the username to watch for, or turn anti-double trade off")
 
         TA = "Trade ads"
         self.post_ads = st.bool(TA, "post trade ads")                 # on Rolimons
@@ -288,6 +298,14 @@ class Rules:
         if not self.balance_kinds:
             return [self.kinds]
         return [(k,) for k in sorted(self.kinds, key=lambda k: (sent[k], random.random()))]
+
+    def all_bands(self, kind):
+        """Every distinct gain band a trade of this kind can fall under: one per RAP-sum tier, plus the plain band
+        when the tiers don't cover every size."""
+        bands = [b[kind] for _, b in self.tiers]
+        if not self.tiers or self.tiers[-1][0] != math.inf:
+            bands.append(self.bands[kind])
+        return list(dict.fromkeys(bands))
 
     def widest(self, kind):
         bands = [self.bands[kind]] + [b[kind] for _, b in self.tiers]
@@ -531,17 +549,19 @@ def pick_trade(rules, offers, their_pairs, requested, target=None, kinds=None):
                 for kind in shapes:
                     if kind not in kinds or not rules.shape_ok(kind, s, g):
                         continue
-                    lo, hi = rules.widest(kind)
-                    i = bisect.bisect_left(worths, get.worth / (1 + hi / 100))
-                    j = bisect.bisect_right(worths, get.worth / (1 + lo / 100))
-                    if j - i > MAX_PER_BAND:
-                        # too many to check: centre the window on the give worth that hits the target gain
-                        want = get.worth / (1 + (lo + target * (hi - lo)) / 100)
-                        k = bisect.bisect_left(worths, want, i, j)
-                        i = max(i, min(k - MAX_PER_BAND // 2, j - MAX_PER_BAND))
-                        j = i + MAX_PER_BAND
-                    for give in sides[i:j]:
-                        t = rules.check(give, get, kind)
-                        if t and abs(t.score - target) < best_miss:
-                            best, best_miss = t, abs(t.score - target)
+                    # one window per band (each RAP-sum tier has its own): a window centred on the widest of
+                    # them would sit where a narrower tier's band never reaches, and miss every trade in it
+                    for lo, hi in rules.all_bands(kind):
+                        i = bisect.bisect_left(worths, get.worth / (1 + hi / 100))
+                        j = bisect.bisect_right(worths, get.worth / (1 + lo / 100))
+                        if j - i > MAX_PER_BAND:
+                            # too many to check: centre the window on the give worth that hits the target gain
+                            want = get.worth / (1 + (lo + target * (hi - lo)) / 100)
+                            k = bisect.bisect_left(worths, want, i, j)
+                            i = max(i, min(k - MAX_PER_BAND // 2, j - MAX_PER_BAND))
+                            j = i + MAX_PER_BAND
+                        for give in sides[i:j]:
+                            t = rules.check(give, get, kind)
+                            if t and abs(t.score - target) < best_miss:
+                                best, best_miss = t, abs(t.score - target)
     return best

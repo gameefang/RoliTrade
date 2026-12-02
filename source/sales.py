@@ -21,7 +21,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from roblox_api import RobloxError
+from roblox_api import RobloxBusy, RobloxError, VerificationRequired
 
 DAY = 86400
 CACHE_SECONDS = 3 * 3600     # sales data is daily, so a few hours old is fine
@@ -117,8 +117,11 @@ class SalesChecker:
         spikes = [(ts, p) for ts, p, n in points if now - ts <= SPIKE_DAYS * DAY and n <= SPIKE_MAX_VOLUME]
         if spikes:
             ts, p = max(spikes, key=lambda x: x[1])
-            others = [q for t, q, _ in points[:SPIKE_BASELINE + 1] if t != ts]
-            if len(others) >= MIN_RECENT:
+            base = [(q, n) for t, q, n in points[:SPIKE_BASELINE + 1] if t != ts and now - t <= STALE_DAYS * DAY]
+            others = [q for q, _ in base]
+            # other days selling near that price, on more sales than a one-off: the price really moved there
+            backed = sum(n for q, n in base if q * SPIKE_RATIO > p) > SPIKE_MAX_VOLUME
+            if len(others) >= MIN_RECENT and not backed:
                 usual = statistics.median(others)
                 if usual > 0 and p >= SPIKE_RATIO * usual:
                     v.inflated = (f"possibly inflated: sold for {p:,} on {time.strftime('%b %d', time.gmtime(ts))}, "
@@ -166,6 +169,8 @@ class SalesChecker:
         try:
             cid, best = client.collectible_info(asset_id)  # the lowest listing changes, so re-read it each refresh
             result = (best, client.sale_history(cid)) if cid else None
+        except (RobloxBusy, VerificationRequired):
+            raise  # an outage or a 2-step check: for the caller to wait out, not a reason to call the item clean
         except RobloxError as e:
             self.log.warning(f"Couldn't load sales for item {asset_id} (treated as clean): {e}")
             with self._lock:

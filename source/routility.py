@@ -41,7 +41,8 @@ class RoUtility:
         r = self.s.get(BASE + "/api/auth/csrf", timeout=20)
         if r.status_code in (401, 403):
             return None
-        token = r.json().get("csrf") if r.ok else None
+        r.raise_for_status()  # a 429 or a server error is the site being busy, not an expired sign-in
+        token = r.json().get("csrf")
         return token if isinstance(token, str) and token else None
 
     def mine(self):
@@ -65,6 +66,8 @@ class RoUtility:
                 return "expired", None
             r = self.s.post(BASE + "/api/ads/", json=body, headers={"X-CSRF-Token": token}, timeout=20)
         except (requests.RequestException, ValueError) as e:
+            if getattr(getattr(e, "response", None), "status_code", None) == 429:
+                return "busy", None
             return f"failed: {e.__class__.__name__}", None
         try:
             answer = r.json()

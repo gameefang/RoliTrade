@@ -2,11 +2,24 @@
 import base64
 import ctypes
 import ctypes.wintypes as wt
+import functools
 import os
+import threading
 
 from config import DATA_DIR, load_json, save_json
 
 ACCOUNTS_PATH = os.path.join(DATA_DIR, "accounts.json")
+_lock = threading.RLock()
+
+
+def _locked(fn):
+    """One change to accounts.json at a time: the UI's threads and a browser sign-in can both be saving, and two
+    read-change-write passes at once would lose one of the changes."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _lock:
+            return fn(*args, **kwargs)
+    return run
 
 
 class _Blob(ctypes.Structure):
@@ -46,15 +59,18 @@ def save(accounts):
     save_json(ACCOUNTS_PATH, accounts, indent=1)
 
 
+@_locked
 def upsert(user_id, name, cookie):
     """Add an account or replace its cookie, keeping its enabled state, 2-step secret and Rolimons verification."""
-    old = next((a for a in load() if a["user_id"] == user_id), {})
-    accounts = [a for a in load() if a["user_id"] != user_id]
+    current = load()
+    old = next((a for a in current if a["user_id"] == user_id), {})
+    accounts = [a for a in current if a["user_id"] != user_id]
     accounts.append({**old, "user_id": user_id, "name": name, "enabled": old.get("enabled", True),
                      "cookie_enc": protect(cookie)})
     save(accounts)
 
 
+@_locked
 def set_enabled(user_id, enabled):
     accounts = load()
     for a in accounts:
@@ -63,6 +79,7 @@ def set_enabled(user_id, enabled):
     save(accounts)
 
 
+@_locked
 def remove(user_id):
     save([a for a in load() if a["user_id"] != user_id])
 
@@ -71,6 +88,7 @@ def cookie_of(account):
     return unprotect(account["cookie_enc"])
 
 
+@_locked
 def set_secret(user_id, secret):
     """Store (encrypted) or clear (None) the account's authenticator secret."""
     accounts = load()
@@ -83,6 +101,7 @@ def set_secret(user_id, secret):
     save(accounts)
 
 
+@_locked
 def set_roli(user_id, token):
     """Store (encrypted) or clear (None) the account's Rolimons _RoliVerification, used to post trade ads."""
     accounts = load()
@@ -100,6 +119,7 @@ def roli_of(account):
     return unprotect(account["roli_enc"]) if account.get("roli_enc") else None
 
 
+@_locked
 def set_routility(user_id, cookies):
     """Store (encrypted) or clear (None) the account's RoUtility sign-in cookies, used to post trade ads there."""
     accounts = load()

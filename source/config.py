@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 
 if "__compiled__" in globals():
@@ -32,7 +33,7 @@ else:
     ROOT = os.path.dirname(SOURCE)
     DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
-VERSION = "1.3.3"  # compared with the newest GitHub release's tag (see releases.py)
+VERSION = "1.3.4"  # compared with the newest GitHub release's tag (see releases.py)
 CONFIG_PATH = os.path.join(ROOT, "config.cfg")
 DATA_DIR = os.path.join(ROOT, "data")
 
@@ -132,6 +133,9 @@ HELP = {
     ("Auto-accept", "accept downgrade min"): "Accept an inbound downgrade (you give fewer items than you get) from this gain %.",
     ("Auto-accept", "accept downgrade max"): "Upper end of that range. Blank = no upper limit.",
     ("Auto-accept", "max accepts per day"): "Accept at most this many trades per account in any 24 hours. Past that, good inbounds are only alerted.",
+    ("Anti-double trade", "anti double trade"): "For catching a double trade scam: someone sends you a big win with Robux on it plus a big loss, then spends the Robux so only the loss can still be accepted. While on, the bot checks your inbounds every few seconds and accepts the win from the username below the moment it arrives, before the Robux is gone. Everything else is paused until you turn this off.",
+    ("Anti-double trade", "watch username"): "The Roblox username (not the display name) of the person whose trade to accept. Only trades from this account are ever touched.",
+    ("Anti-double trade", "minimum win pct"): "Accept only when the trade gains you at least this %. Their Robux counts at 70% (Roblox keeps 30%). The trade must also have Robux on their side and none on yours. Nothing else is checked, to keep it fast: a win built on projected items is accepted, and so is one that takes an item on your NFT list.",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
     ("Trade ads", "post routility ads"): "Also post the same ad on RoUtility (routility.io) for every account with RoUtility connected (Accounts page). RoUtility ads stay up until deleted, so the bot takes down the ad it posted last before posting a new one (ads you posted yourself are left alone). RoUtility allows 60 ads a day; the bot stops at 55.",
     ("Trade ads", "auto pick ad request items"): "Let the bot choose the items the ad asks for, from what it offers: items worth a trade inside your upgrade/downgrade gain bands, RAP limits and item counts, that pass every What to ask for filter (your NFR list, projected, demand, faces, gears, rares...) and the sales checks. Copies your NFT list keeps are never offered. A new pick each ad. While on, the items chosen under You ask for are not used; the tags are, and take up slots.",
@@ -140,7 +144,7 @@ HELP = {
     ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Items and tags together: at most 4.",
     ("Trade ads", "ad request tags"): "What to ask for besides items, comma-separated: any, demand, rares, robux, upgrade, downgrade, rap, wishlist, projecteds, adds.",
     ("Variety", "max same request item per run"): "Ask for the same item in at most this many trades per run.",
-    ("Who to trade with", "smart targeting"): "Accept Radar: traders who recently accepted a trade from any RoliTrade are checked first, before other owners of the items you'd ask for. To make this work, the Roblox user IDs of people who accept your bot's trades are shared with the RoliTrade server (nothing else about the trade). Off = nothing is shared and owners are checked in random order.",
+    ("Who to trade with", "smart targeting"): "Accept Radar: traders who recently accepted a trade from any RoliTrade are checked first, before other owners of the items you'd ask for. To make this work, the Roblox user IDs of people who accept your bot's trades are shared with the RoliTrade server (nothing else about the trade). Off = those IDs aren't shared and owners are checked in random order. Your completed trades are still backed up to the server either way; only private mode stops that.",
     ("Who to trade with", "skip owners holding items for days"): "Accept Radar: skip owners who got every item you'd ask them for longer ago than this many days: people who've sat on their items that long rarely trade them. Blank = don't skip anyone for this.",
     ("Missing items", "decline inbounds missing items"): "Auto Sweep: decline inbound trades that ask for an item you no longer own, or offer one the sender no longer owns. Those trades can't go through anyway. Checked when an inbound arrives and every 10 minutes after.",
     ("Privacy", "private mode"): "Don't contact the RoliTrade server at all: nothing is sent to it or fetched from it, so it never sees this PC's address, id, settings or trades. That turns off owner lists from the server, Accept Radar, shared trader info and cloud backup. The bot then finds traders mostly through Rolimons trade ads and people you've traded with, so it sends fewer trades. Roblox and Rolimons are still contacted (trading needs them), and so is GitHub to check for a new RoliTrade version. Turning this off again backs up your settings and completed trades as usual.",
@@ -265,6 +269,9 @@ LABELS = {
     ("Auto-accept", "accept downgrade min"): "Downgrade gain % from",
     ("Auto-accept", "accept downgrade max"): "Downgrade gain % up to",
     ("Auto-accept", "max accepts per day"): "Max accepts per day",
+    ("Anti-double trade", "anti double trade"): "Anti-double trade",
+    ("Anti-double trade", "watch username"): "Username to watch for",
+    ("Anti-double trade", "minimum win pct"): "Min win %",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons",
     ("Trade ads", "post routility ads"): "Post trade ads on RoUtility",
     ("Trade ads", "auto pick ad request items"): "Auto-pick what to ask for",
@@ -341,6 +348,8 @@ LAYOUT = [
         ("What counts as a good inbound", [(_GB, "notifier upgrade min"), (_GB, "notifier upgrade max"),
                                                  (_GB, "notifier downgrade min"), (_GB, "notifier downgrade max")]),
         ("Auto Sweep", [("Missing items", "decline inbounds missing items")]),
+        ("Anti-double trade", [("Anti-double trade", "anti double trade"), ("Anti-double trade", "watch username"),
+                               ("Anti-double trade", "minimum win pct")]),
     ]),
     ("ads", "Trade ads", "Posts trade ads for you on Rolimons and RoUtility on a timer, so traders come to you. "
      "Each account needs that site connected on the Accounts page.", [
@@ -355,8 +364,9 @@ LAYOUT = [
                               (_DA, "notify completed trades"), (_DA, "notify value changes")]),
     ]),
     ("privacy", "Privacy", "What RoliTrade shares with its own server. By default the server gets this PC's id (a "
-     "one-way hash of its Windows machine id) and address, your settings and completed trades as a backup, the "
-     "Roblox ids of people who accept your trades, and public Rolimons info on traders. Your Roblox cookies, 2-step "
+     "one-way hash of its Windows machine id) and address, your settings and custom values and your completed trades "
+     "as a backup (trade records name your Roblox account and your trade partner), the ids of the items you may ask "
+     "for, the Roblox ids of people who accept your trades, and public Rolimons info on traders. Your Roblox cookies, 2-step "
      "secrets and Discord webhook never leave this PC.", [
         ("Private mode", [("Privacy", "private mode")]),
     ]),
@@ -371,6 +381,13 @@ LAYOUT = [
         ("Pace", [(_OC, "cancel cooldown seconds")]),
     ]),
 ]
+
+# Cards shown in yellow with this warning on top: {card title: warning}.
+CARD_WARNINGS = {
+    "Anti-double trade": "Warning: while this is on, the bot stops everything else (sending trades, counters, alerts, "
+                         "trade ads, the outbound canceller) and only hunts for a double trade scam from the username "
+                         "below. Turn it off again to go back to normal trading.",
+}
 
 
 def _new_parser():
@@ -396,18 +413,26 @@ def load_json(path, default):
     loss, say) is set aside as <name>.bad and `default` is used, so one damaged file never stops RoliTrade starting."""
     if not os.path.exists(path):
         return default
-    try:
-        with open(path, encoding="utf8") as f:
-            data = json.load(f)
-        if type(data) is not type(default):
-            raise ValueError("unexpected content")
-        return data
-    except (OSError, ValueError):
+    for attempt in range(5):
         try:
-            os.replace(path, path + ".bad")
+            with open(path, encoding="utf8") as f:
+                data = json.load(f)
+            if type(data) is not type(default):
+                raise ValueError("unexpected content")
+            return data
+        except ValueError:
+            break  # damaged: set aside below
         except OSError:
-            pass
-        return default
+            # held open for a moment by antivirus or a sync app: that's not damage. Giving back `default` here
+            # would have the next save overwrite the real file with an empty one, so wait and, failing that, stop.
+            if attempt == 4:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+    try:
+        os.replace(path, path + ".bad")
+    except OSError:
+        pass
+    return default
 
 
 def save_json(path, data, indent=None):
@@ -449,7 +474,8 @@ def tier_keys():
 # Settings typed as free text (lists of IDs, the webhook); every other non-switch is a number.
 TEXT_KEYS = {("Trading", "items to trade away first"), ("What to ask for", "nft"),
              ("What to ask for", "nfr"), ("Who to trade with", "blocked user ids"), ("Discord alerts", "webhook url"),
-             ("Trade ads", "ad offer item ids"), ("Trade ads", "ad request item ids"), ("Trade ads", "ad request tags")}
+             ("Trade ads", "ad offer item ids"), ("Trade ads", "ad request item ids"), ("Trade ads", "ad request tags"),
+             ("Anti-double trade", "watch username")}
 
 
 def kind_of(section, key, default):
@@ -463,21 +489,24 @@ def kind_of(section, key, default):
 class Settings:
     """Typed read access. A blank value counts as 'not set'."""
 
-    def __init__(self):
+    def __init__(self, values=None):
+        """values: {(section, key): str} laid over the saved settings, to check a change before it's saved."""
         self.p = _new_parser()
         self.p.read_string(defaults_text())
+        # Why config.cfg can't be read (a hand-edit gone wrong, say), else None. The pages then show the defaults,
+        # but engine.Rules refuses them: trading on defaults would drop your NFT list, bands and private mode.
+        self.broken = None
         if os.path.exists(CONFIG_PATH):
             try:
-                self.p.read(CONFIG_PATH, encoding="utf-8-sig")
-            except (configparser.Error, UnicodeDecodeError):
-                # a hand-edited file that can't be read at all: set it aside and start from the defaults,
-                # rather than leaving RoliTrade unable to show any page
+                with open(CONFIG_PATH, encoding="utf-8-sig") as f:
+                    self.p.read_file(f)
+            except (configparser.Error, UnicodeDecodeError, OSError) as e:
                 self.p = _new_parser()
                 self.p.read_string(defaults_text())
-                try:
-                    os.replace(CONFIG_PATH, CONFIG_PATH + ".bad")
-                except OSError:
-                    pass
+                self.broken = str(e).splitlines()[0][:200]
+        for (section, key), v in (values or {}).items():
+            if self.p.has_option(section, key):
+                self.p.set(section, key, v.replace("\n", " ").strip())
 
     def raw(self, section, key):
         if not self.p.has_option(section, key):
@@ -517,26 +546,47 @@ class Settings:
 
 def save_values(values):
     """values: {(section, key): str}. Writes config.cfg in schema order; keys not in the schema are dropped."""
-    current = _new_parser()
-    if os.path.exists(CONFIG_PATH):
-        current.read(CONFIG_PATH, encoding="utf8")
-    out = _new_parser()
-    for section, keys in load_schema():
-        out.add_section(section)
-        for key, default in keys:
-            if (section, key) in values:
-                v = values[(section, key)]
-            elif current.has_option(section, key):
-                v = current.get(section, key)
-            else:
-                v = default
-            out.set(section, key, v.replace("\n", " ").strip())
-    if os.path.exists(CONFIG_PATH):
-        shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
-    tmp = CONFIG_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        out.write(f)
-    os.replace(tmp, CONFIG_PATH)
+    with _save_lock:  # two saves at once (a double click) would share the temporary file
+        st = Settings()
+        if st.broken:  # an unreadable file is kept as config.cfg.bad; what's saved starts from the defaults
+            try:
+                os.replace(CONFIG_PATH, CONFIG_PATH + ".bad")
+            except OSError:
+                pass
+        current = st.p
+        out = _new_parser()
+        for section, keys in load_schema():
+            out.add_section(section)
+            for key, default in keys:
+                if (section, key) in values:
+                    v = values[(section, key)]
+                elif current.has_option(section, key):
+                    v = current.get(section, key)
+                else:
+                    v = default
+                out.set(section, key, v.replace("\n", " ").strip())
+        _write_config(out)
+
+
+_save_lock = threading.RLock()
+
+
+def _write_config(parser):
+    """Swap config.cfg for these settings (the old file is kept as config.cfg.bak)."""
+    with _save_lock:
+        if os.path.exists(CONFIG_PATH):
+            shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf8") as f:
+            parser.write(f)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, CONFIG_PATH)
+                return
+            except PermissionError:  # antivirus or a sync app has it open for a moment
+                if attempt == 4:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
 
 
 # Settings that belong to you, not to a trading setup: left out of exported and backed-up settings, and kept as
@@ -549,6 +599,8 @@ IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away firs
                ("Auto-accept", "auto accept trades"), ("Auto-accept", "accept upgrade min"),
                ("Auto-accept", "accept upgrade max"), ("Auto-accept", "accept downgrade min"),
                ("Auto-accept", "accept downgrade max"), ("Auto-accept", "max accepts per day"),
+               ("Anti-double trade", "anti double trade"), ("Anti-double trade", "watch username"),
+               ("Anti-double trade", "minimum win pct"),
                ("Trading", "flat offer robux"), ("Auto-counter", "counter robux inbounds")}
 
 
@@ -568,10 +620,11 @@ def export_text():
     return buf.getvalue()
 
 
-def import_text(text, keep=()):
+def import_text(text, keep=(), check=None):
     """Replace your settings with those in exported text (PERSONAL ones, and any in `keep`, stay as they are).
     Settings the text doesn't have keep their current value. Returns how many were read; raises ValueError if it
-    isn't a settings file."""
+    isn't a settings file. check (engine.Rules) is given the settings as they'd be after the import, before
+    anything is saved: if it raises, nothing changes (a running bot never sees settings it can't use)."""
     p = _new_parser()
     try:
         p.read_string(text)
@@ -581,12 +634,20 @@ def import_text(text, keep=()):
               if (section, key) not in PERSONAL and (section, key) not in keep and p.has_option(section, key)}
     if not values:
         raise ValueError("That file has no RoliTrade settings in it.")
+    if check:
+        after = Settings(values)
+        after.broken = None  # an import is one way an unreadable config.cfg gets replaced
+        check(after)
     save_values(values)
     return len(values)
 
 
 def reset_to_defaults():
-    if os.path.exists(CONFIG_PATH):
-        shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".bak")
-    with open(CONFIG_PATH, "w", encoding="utf8") as f:
-        f.write(defaults_text())
+    """Every setting back to its default, except the PERSONAL ones (your webhook and private mode stay)."""
+    st = Settings()
+    out = _new_parser()
+    out.read_string(defaults_text())
+    for section, key in PERSONAL:
+        if not st.broken:
+            out.set(section, key, st.raw(section, key))
+    _write_config(out)

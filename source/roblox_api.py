@@ -97,7 +97,8 @@ class RobloxClient:
             if r.status_code == 429 and not retry_429:
                 raise RateLimited(f"{method} {url} -> 429: {r.text[:300]}")
             if r.status_code == 429 or (r.status_code >= 500 and retry_5xx):
-                time.sleep(min(60, 5 * 2 ** attempt))
+                if attempt < 5:  # no point sleeping after the last try
+                    time.sleep(min(60, 5 * 2 ** attempt))
                 continue
             if r.status_code == 401:
                 raise RobloxError("Cookie is invalid or expired. Sign in again on the Accounts page.")
@@ -187,26 +188,38 @@ class RobloxClient:
         body = self._trade_body(their_user_id, give_ciids, get_ciids, give_robux, get_robux)
         # No 429 retry: on send it usually means the 24h trade cap, which waiting a minute won't fix. No retry after
         # a server error either: Roblox may have made the trade before failing, and a retry would send it twice.
-        return self._request("POST", "https://trades.roblox.com/v2/trades/send", retry_429=False, retry_5xx=False,
-                             json=body)["tradeId"]
+        return self._trade_id(self._request("POST", "https://trades.roblox.com/v2/trades/send", retry_429=False,
+                                            retry_5xx=False, json=body))
+
+    @staticmethod
+    def _trade_id(answer):
+        if not isinstance(answer, dict) or "tradeId" not in answer:
+            raise RobloxError(f"Roblox answered a send without a trade id: {str(answer)[:200]}")
+        return answer["tradeId"]
 
     def counter_trade(self, trade_id, their_user_id, give_ciids, get_ciids, give_robux=0, get_robux=0):
         """Replace an inbound trade with our own offer. Counts toward the daily send cap like a send."""
         body = self._trade_body(their_user_id, give_ciids, get_ciids, give_robux, get_robux)
-        return self._request("POST", f"https://trades.roblox.com/v2/trades/{trade_id}/counter",
-                             retry_429=False, retry_5xx=False, json=body)["tradeId"]
+        return self._trade_id(self._request("POST", f"https://trades.roblox.com/v2/trades/{trade_id}/counter",
+                                            retry_429=False, retry_5xx=False, json=body))
 
-    def trade_list(self, kind):
-        """Newest page (up to 100) of 'inbound' | 'outbound' | 'completed' | 'inactive' trades:
-        [{id, user: {id, name}, created, status}]."""
-        page = self._request("GET", f"https://trades.roblox.com/v1/trades/{kind}",
-                             params={"limit": 100, "sortOrder": "Desc"})
-        return page.get("data", [])
+    def trade_list(self, kind, retry_429=True, pages=1):
+        """'inbound' | 'outbound' | 'completed' | 'inactive' trades, newest first, up to `pages` pages of 100:
+        [{id, user: {id, name}, created, status}]. retry_429=False raises RateLimited instead of waiting."""
+        out, cursor = [], None
+        for _ in range(pages):
+            page = self._request("GET", f"https://trades.roblox.com/v1/trades/{kind}", retry_429=retry_429,
+                                 params={"limit": 100, "sortOrder": "Desc", **({"cursor": cursor} if cursor else {})})
+            out += page.get("data", [])
+            cursor = page.get("nextPageCursor")
+            if not cursor:
+                break
+        return out
 
-    def trade(self, trade_id):
+    def trade(self, trade_id, retry_429=True):
         """Trade details split into our side and theirs:
         {id, status, partner_id, partner_name, mine: {items, robux}, theirs: {items, robux}}."""
-        d = self._request("GET", f"https://trades.roblox.com/v2/trades/{trade_id}")
+        d = self._request("GET", f"https://trades.roblox.com/v2/trades/{trade_id}", retry_429=retry_429)
         a, b = d.get("participantAOffer") or {}, d.get("participantBOffer") or {}
         mine, theirs = (a, b) if (a.get("user") or {}).get("id") == self.user_id else (b, a)
 
@@ -231,9 +244,10 @@ class RobloxClient:
         for p in d.get("priceDataPoints") or []:
             try:
                 ts = datetime.fromisoformat(p["date"].replace("Z", "+00:00")).timestamp()
-            except (KeyError, ValueError):
+            except (KeyError, ValueError, AttributeError):
                 continue
-            out.append((ts, p["value"], volume.get(p["date"], 1)))
+            if isinstance(p.get("value"), (int, float)):
+                out.append((ts, p["value"], volume.get(p["date"], 1)))
         return sorted(out, reverse=True)
 
     def accept_trade(self, trade_id):
@@ -258,6 +272,8 @@ class RobloxClient:
             if str(a) not in out:
                 try:
                     t = self._request("GET", f"https://economy.roblox.com/v2/assets/{a}/details").get("AssetTypeId")
+                except RobloxBusy:  # an outage: waited out once by the caller, not once per item
+                    raise
                 except RobloxError:
                     continue
                 if t is not None:

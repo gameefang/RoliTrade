@@ -61,6 +61,7 @@ class Rolimons:
         self._fetched_at = 0.0               # when Rolimons last answered with item data
         self._items = None                   # _raw with your custom values applied; None = rebuild
         self._lock = threading.Lock()
+        self._player_gate = threading.Lock()  # held across a player lookup (its 1-second spacing and the request)
         self._last_player_call = 0.0
         self._busy_until = 0.0   # Rolimons said 429: no player lookups until then
         self._players = load_json(PLAYER_CACHE_PATH, {})
@@ -127,12 +128,23 @@ class Rolimons:
         """Rolimons player info (value, rap, premium, last_online, rolibadges...), cached. None if Rolimons has
         no data. Raises Busy while Rolimons' lookup limit (about 900 per window) is used up."""
         uid = str(user_id)
-        with self._lock:
-            hit = self._players.get(uid)
-            if hit and time.time() - hit["_at"] < PLAYER_CACHE_SECONDS:
+
+        def cached():
+            with self._lock:
+                hit = self._players.get(uid)
+                if hit and time.time() - hit["_at"] < PLAYER_CACHE_SECONDS:
+                    return hit
+                if time.time() < self._busy_until:
+                    raise Busy(self._busy_until)
+
+        hit = cached()
+        if hit:
+            return hit
+        # one lookup a second, queued on a lock of their own: item values and the Settings page never wait behind it
+        with self._player_gate:
+            hit = cached()  # another thread may have looked them up while this one queued
+            if hit:
                 return hit
-            if time.time() < self._busy_until:
-                raise Busy(self._busy_until)
             wait = 1.0 - (time.time() - self._last_player_call)
             if wait > 0:
                 time.sleep(wait)
@@ -143,15 +155,19 @@ class Rolimons:
                     retry = float(r.headers.get("Retry-After") or 60)
                 except ValueError:
                     retry = 60
-                self._busy_until = time.time() + retry + 1
+                with self._lock:
+                    self._busy_until = time.time() + retry + 1
                 raise Busy(self._busy_until)
+            if r.status_code >= 500:
+                r.raise_for_status()  # Rolimons is down: a network error to wait out, not "no such player"
             if not r.ok:
                 return None
             info = r.json()
-            if not info.get("success"):
+            if not isinstance(info, dict) or not info.get("success"):
                 return None
             info["_at"] = time.time()
-            self._players[uid] = info
+            with self._lock:
+                self._players[uid] = info
             return info
 
     def save_cache(self):

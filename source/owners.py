@@ -35,7 +35,11 @@ class OwnerIndex:
         if not lists:
             return  # nothing new: the cache file (tens of MB) isn't rewritten
         with self._lock:
-            self._lists.update(lists)
+            now = time.time()
+            for entry in lists.values():
+                if isinstance(entry, dict):
+                    entry["got"] = now  # kept by when this PC fetched it: the server's own read may be older
+            self._lists.update({a: e for a, e in lists.items() if isinstance(e, dict)})
         self.save()
 
     def holders(self, asset_ids):
@@ -53,5 +57,5 @@ class OwnerIndex:
     def save(self):
         with self._lock:
             now = time.time()
-            self._lists = {a: e for a, e in self._lists.items() if now - e["at"] < DROP_SECONDS}
+            self._lists = {a: e for a, e in self._lists.items() if now - (e.get("got") or e.get("at", 0)) < DROP_SECONDS}
             save_json(CACHE_PATH, self._lists)

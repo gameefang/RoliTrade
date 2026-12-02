@@ -18,6 +18,11 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
 
 ## Features
 
+### NEW!
+- **Anti-double trade**, tired of the double trade scam, where someone sends a big win with Robux on it
+  plus a big loss, then spends the Robux so only the loss can still be accepted? While on, the bot pauses
+  everything else, and snipes the big win the moment it arrives before the scammer can send away their robux! 
+
 ### Finding the right traders
 
 - **Shared owner index.** RoliTrade looks up who owns every item you'd ask for, then picks the people who hold
@@ -54,6 +59,7 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
 - **Auto-counter.** Answers a bad inbound with a trade that fits your settings.
 - **Auto-accept**, off by default, inside the limits you set and with a daily cap.
 - **Auto Sweep.** Declines inbound trades that can no longer go through because an item has since been traded away.
+
 
 ### Outbound trades
 
@@ -120,7 +126,8 @@ from the bot's next cycle. Hover the `?` next to a setting to see what it does, 
   - an anonymous id for your PC (a hash of the Windows machine id)
   - the ids of the items it wants owner lists for
   - public Rolimons info about traders it looked up
-  - your settings, without your Discord webhook, and your completed trades, so a reinstall can restore them
+  - your settings (without your Discord webhook), your custom item values and your completed trades, so a
+    reinstall can restore them. Trade records name your Roblox account and your trade partner.
   - while Accept Radar is on, the Roblox user ids of people who accepted your bot's trades
 
 All of this is open: you can read exactly what is sent in `source/cloud.py`.

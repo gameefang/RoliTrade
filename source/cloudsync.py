@@ -18,6 +18,7 @@ import requests
 
 import cloud
 import config
+import engine
 from config import DATA_DIR
 
 STATE_PATH = os.path.join(DATA_DIR, "cloud_sync.json")  # {config_at, config_error, history_pushed, history_seq}
@@ -93,10 +94,16 @@ def restore(rolimons):
         return "There's no cloud backup for this PC yet. Saving your settings makes one."
     try:
         body = json.loads(found[0])
-        n = config.import_text(body["config"])
+        text = body["config"]
     except (ValueError, KeyError, TypeError):
         return "The cloud backup couldn't be read, so nothing was changed."
-    custom = body.get("custom_values") or {}
+    try:
+        n = config.import_text(text, check=engine.Rules)
+    except (ValueError, KeyError) as e:
+        return f"The cloud backup wasn't restored, so nothing was changed: {e}"
+    custom = body.get("custom_values")
+    custom = {str(a): v for a, v in (custom if isinstance(custom, dict) else {}).items()
+              if isinstance(v, int) and not isinstance(v, bool) and v > 0}
     for aid in set(rolimons.custom_values()) - set(custom):
         rolimons.set_custom_value(aid, None)
     for aid, value in custom.items():
@@ -159,13 +166,20 @@ def pull_history(activity):
 
 def _is_trade(rec):
     """Whether a record from the server has the shape of a completed trade (anything else is skipped)."""
-    num = (int, float)
+    num, opt = (int, float), (int, float, type(None))
+
+    def item(x):  # as bot._side writes them; a page would fail on anything else
+        return (isinstance(x, dict) and isinstance(x.get("name"), str) and isinstance(x.get("asset_id"), (str, int))
+                and all(isinstance(x.get(k), opt) and not isinstance(x.get(k), bool) for k in ("worth", "rap", "value")))
+
     return (isinstance(rec, dict) and rec.get("type") == "completed" and isinstance(rec.get("ts"), num)
             and isinstance(rec.get("account_id"), (str, int))
             and all(isinstance(rec.get(k), str) for k in ("trade_id", "partner_id", "partner_name", "account"))
             and all(isinstance(rec.get(k), num) for k in ("give_worth", "get_worth"))
-            and all(isinstance(rec.get(k), list) and all(isinstance(x, dict) and isinstance(x.get("name"), str)
-                                                         for x in rec[k]) for k in ("give", "get")))
+            and all(isinstance(rec.get(k, 0), num) for k in ("give_robux", "get_robux"))
+            and rec.get("kind") in (None, "upgrade", "downgrade") and isinstance(rec.get("gain_pct"), opt)
+            and isinstance(rec.get("notes", []), list)
+            and all(isinstance(rec.get(k), list) and all(item(x) for x in rec[k]) for k in ("give", "get")))
 
 
 def _merge(activity, recs):

@@ -22,7 +22,8 @@ class PrivateMode(requests.RequestException):
 
 def private():
     """Whether private mode is on. Read from the settings file each time, so a change applies at once."""
-    return Settings().bool("Privacy", "private mode")
+    st = Settings()
+    return st.broken is not None or st.bool("Privacy", "private mode")  # an unreadable settings file counts as private
 
 
 def _guard():
@@ -44,7 +45,8 @@ class Cloud:
 
     def _post(self, path, body, timeout=30):
         _guard()
-        r = requests.post(SERVER + path, json=body, headers=self.headers, verify=SERVER_CA_PATH, timeout=timeout)
+        # 5 seconds to connect: a server that's down is noticed at once instead of stalling a bot thread for minutes
+        r = requests.post(SERVER + path, json=body, headers=self.headers, verify=SERVER_CA_PATH, timeout=(5, timeout))
         r.raise_for_status()
         return r.json()
 
