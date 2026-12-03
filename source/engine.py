@@ -168,6 +168,7 @@ class Rules:
         self.anti_double = st.bool(AD, "anti double trade")
         self.anti_double_user = st.text(AD, "watch username").lstrip("@").lower()
         self.anti_double_min = st.float(AD, "minimum win pct")
+        self.anti_double_nft = st.bool(AD, "check nft items")
         if self.anti_double and not self.anti_double_user:
             raise ValueError(f"[{AD}] give the username to watch for, or turn anti-double trade off")
 

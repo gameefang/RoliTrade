@@ -135,7 +135,8 @@ HELP = {
     ("Auto-accept", "max accepts per day"): "Accept at most this many trades per account in any 24 hours. Past that, good inbounds are only alerted.",
     ("Anti-double trade", "anti double trade"): "For catching a double trade scam: someone sends you a big win with Robux on it plus a big loss, then spends the Robux so only the loss can still be accepted. While on, the bot checks your inbounds every few seconds and accepts the win from the username below the moment it arrives, before the Robux is gone. Everything else is paused until you turn this off.",
     ("Anti-double trade", "watch username"): "The Roblox username (not the display name) of the person whose trade to accept. Only trades from this account are ever touched.",
-    ("Anti-double trade", "minimum win pct"): "Accept only when the trade gains you at least this %. Their Robux counts at 70% (Roblox keeps 30%). The trade must also have Robux on their side and none on yours. Nothing else is checked, to keep it fast: a win built on projected items is accepted, and so is one that takes an item on your NFT list.",
+    ("Anti-double trade", "minimum win pct"): "Accept only when the trade gains you at least this %. Their Robux counts at 70% (Roblox keeps 30%). The trade must also have Robux on their side and none on yours. Projected items aren't checked, to keep it fast: a win built on them is accepted.",
+    ("Anti-double trade", "check nft items"): "Leave the trade alone when it would take a copy your NFT list keeps. May make the bot a little slower, since it also reads your inventory while watching. Off = the win is accepted even if it takes an NFT item.",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
     ("Trade ads", "post routility ads"): "Also post the same ad on RoUtility (routility.io) for every account with RoUtility connected (Accounts page). RoUtility ads stay up until deleted, so the bot takes down the ad it posted last before posting a new one (ads you posted yourself are left alone). RoUtility allows 60 ads a day; the bot stops at 55.",
     ("Trade ads", "auto pick ad request items"): "Let the bot choose the items the ad asks for, from what it offers: items worth a trade inside your upgrade/downgrade gain bands, RAP limits and item counts, that pass every What to ask for filter (your NFR list, projected, demand, faces, gears, rares...) and the sales checks. Copies your NFT list keeps are never offered. A new pick each ad. While on, the items chosen under You ask for are not used; the tags are, and take up slots.",
@@ -272,6 +273,7 @@ LABELS = {
     ("Anti-double trade", "anti double trade"): "Anti-double trade",
     ("Anti-double trade", "watch username"): "Username to watch for",
     ("Anti-double trade", "minimum win pct"): "Min win %",
+    ("Anti-double trade", "check nft items"): "Check for NFT items",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons",
     ("Trade ads", "post routility ads"): "Post trade ads on RoUtility",
     ("Trade ads", "auto pick ad request items"): "Auto-pick what to ask for",
@@ -349,7 +351,7 @@ LAYOUT = [
                                                  (_GB, "notifier downgrade min"), (_GB, "notifier downgrade max")]),
         ("Auto Sweep", [("Missing items", "decline inbounds missing items")]),
         ("Anti-double trade", [("Anti-double trade", "anti double trade"), ("Anti-double trade", "watch username"),
-                               ("Anti-double trade", "minimum win pct")]),
+                               ("Anti-double trade", "minimum win pct"), ("Anti-double trade", "check nft items")]),
     ]),
     ("ads", "Trade ads", "Posts trade ads for you on Rolimons and RoUtility on a timer, so traders come to you. "
      "Each account needs that site connected on the Accounts page.", [
@@ -600,7 +602,7 @@ IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away firs
                ("Auto-accept", "accept upgrade max"), ("Auto-accept", "accept downgrade min"),
                ("Auto-accept", "accept downgrade max"), ("Auto-accept", "max accepts per day"),
                ("Anti-double trade", "anti double trade"), ("Anti-double trade", "watch username"),
-               ("Anti-double trade", "minimum win pct"),
+               ("Anti-double trade", "minimum win pct"), ("Anti-double trade", "check nft items"),
                ("Trading", "flat offer robux"), ("Auto-counter", "counter robux inbounds")}
 
 

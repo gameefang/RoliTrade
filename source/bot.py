@@ -927,6 +927,17 @@ class Bot:
             self._set(name, f"Anti-double trade is on: watching for a trade from {who} worth {rules.anti_double_min:+g}% "
                             f"or more with Robux on it. Everything else is paused.", "inbound")
         items = self.rolimons.items()  # read here, between polls, so spotting the trade costs one request
+        # with 'check for NFT items' on: your copies the NFT list keeps, read here too; None = unknown, so any copy
+        # of an NFT item counts
+        held = None
+        if rules.anti_double_nft and rules.nft:
+            try:
+                held = rules.held_back(client.tradable_items(client.user_id))
+            except (RobloxError, requests.RequestException) as e:
+                log.warning(f"[{name}] Anti-double trade: couldn't read your inventory ({e}), so a trade taking any "
+                            f"copy of an NFT item is left alone for now.")
+        else:
+            held = set()
         until = time.time() + HUNT_RECHECK_SECONDS
         while time.time() < until and not self.stop_event.is_set():
             try:
@@ -941,16 +952,17 @@ class Bot:
                 continue
             for r in reversed(rows):  # oldest first
                 if r["id"] not in state["seen"] and ((r.get("user") or {}).get("name") or "").lower() == who:
-                    self._hunt_check(client, name, rules, r["id"], items)
+                    self._hunt_check(client, name, rules, r["id"], items, held)
                     state["seen"].add(r["id"])  # only once judged: a network error has it looked at again
             self._status(name, f"Anti-double trade: watching for {who}'s trade every {state['gap']:.1f}s, everything "
                                f"else paused. Last checked {time.strftime('%H:%M:%S')}.", "inbound")
             self.stop_event.wait(state["gap"])
             state["gap"] = max(HUNT_POLL_SECONDS, state["gap"] * 0.98)  # creep back to full speed after a 429
 
-    def _hunt_check(self, client, name, rules, trade_id, items):
+    def _hunt_check(self, client, name, rules, trade_id, items, held):
         """Accept the watched person's inbound if it's the winning half of a double trade: Robux on their side, none
-        on yours, and the gain you asked for (their Robux counted after Roblox's cut). Your NFT list isn't consulted.
+        on yours, no copy your NFT list keeps (held, empty when that check is off, or None when your inventory couldn't be read: then any copy of
+        an NFT item), and the gain you asked for (their Robux counted after Roblox's cut).
         Two requests from spotting it to accepting it: its details, then the accept."""
         spotted = time.time()
         for attempt in range(10):
@@ -968,6 +980,8 @@ class Bot:
             why = "it has no Robux on their side"
         elif d["mine"]["robux"]:
             why = "you'd give Robux"
+        elif any(i["asset_id"] in rules.nft if held is None else i["ciid"] in held for i in d["mine"]["items"]):  # held = set() when the check is off
+            why = "it asks for a copy your NFT list keeps"
         elif ev is None:
             why = "an item in it has no Rolimons value"
         else:
@@ -975,7 +989,7 @@ class Bot:
             if gain < rules.anti_double_min:
                 why = f"its gain of {gain:+.1f}% (Robux included) is under your {rules.anti_double_min:+g}% minimum"
             else:
-                why = None  # no projected or NFT check here: speed is the point, and the win % is yours to set
+                why = None  # no projected check here: speed is the point, and the win % is yours to set
         if why:
             self._set(name, f"Anti-double trade: left {d['partner_name']}'s inbound alone: {why}.", "inbound")
         elif self._accept(client, name, d, ev, mine, theirs, tries=4):
