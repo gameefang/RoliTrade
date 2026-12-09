@@ -78,10 +78,10 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
 - **Trade ads on Rolimons and RoUtility.** Posts ads for your accounts on a timer, with a builder for what to offer
   and ask for. On RoUtility the bot takes down the ad it posted last before posting the next one, so they don't
   pile up (ads you post yourself are left alone).
-- **Auto-pick what to ask for.** The bot can choose the ad's requested items from what it offers: items that make a
-  trade inside your gain bands, RAP limits and item counts, and pass every "what to ask for" filter (NFR list,
-  projected, demand, faces and gears...) and the sales checks. Copies your NFT list keeps are never offered, and
-  each ad gets a fresh pick.
+- **Bot auto-picked items.** In the ad builder, the green *Bot auto-picked item* button adds a slot the bot fills
+  for every ad, on either side. Offering: a random tradable item of yours (valued ones first, never a copy your
+  NFT list keeps). Asking: random valued items that add up to about what the ad offers (only ones that pass
+  your "what to ask for" filters; gain bands don't apply). Each ad gets a fresh pick.
 - **Discord alerts with pictures** of the trade when one is accepted or a good inbound arrives.
 - **Dashboard and Stats.** A live log of everything the bot does, your sends, accepts and value gained over time.
 - **Background-only mode.** Handles inbounds, counters and ads without sending new trades.

@@ -1,10 +1,13 @@
 """Roblox web API client for one logged-in account (endpoints from Roblox's published OpenAPI docs)."""
 import base64
 import json
+import threading
 import time
 from datetime import datetime
 
 import requests
+
+import twostep
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
@@ -17,6 +20,14 @@ class RobloxError(Exception):
 
 class VerificationRequired(RobloxError):
     """Roblox asked for 2-step verification. RoliTrade does not solve these automatically."""
+
+
+class CodeRejected(VerificationRequired):
+    """Roblox turned down the 2-step code it was given. media: 'authenticator', 'email' or 'sms'."""
+
+    def __init__(self, message, media):
+        super().__init__(message)
+        self.media = media
 
 
 class RobloxBusy(RobloxError):
@@ -66,6 +77,11 @@ def _media(value):
     return MEDIA.get(value.lower() if isinstance(value, str) else value)
 
 
+# One 2-step challenge per account at a time: an account's two threads each get their own challenge, and each
+# needs its own code (an emailed code only fits the challenge it was sent for; an authenticator code works once).
+_TWO_STEP_LOCKS = {}  # user id -> RLock
+
+
 class RobloxClient:
     def __init__(self, cookie, code_source=None):
         """code_source(media) -> code or None answers 2-step challenges on actions; media is 'authenticator',
@@ -83,6 +99,8 @@ class RobloxClient:
         solved = False
         for attempt in range(6):
             r = self.s.request(method, url, timeout=30, **kw)
+            if "Age" not in r.headers:  # a cached answer carries the time it was first made
+                twostep.saw_server_date(r.headers.get("Date"))
             if r.status_code == 403 and "x-csrf-token" in r.headers and method != "GET":
                 if self.s.headers.get("X-CSRF-TOKEN") != r.headers["x-csrf-token"]:
                     self.s.headers["X-CSRF-TOKEN"] = r.headers["x-csrf-token"]
@@ -116,6 +134,10 @@ class RobloxClient:
         except (ValueError, KeyError, TypeError):
             raise VerificationRequired("Roblox sent a 2-step challenge RoliTrade couldn't read.")
         uid = meta.get("userId") or self.user_id
+        with _TWO_STEP_LOCKS.setdefault(str(uid), threading.RLock()):
+            return self._answer_two_step(uid, outer, inner, action)
+
+    def _answer_two_step(self, uid, outer, inner, action):
         base = f"https://twostepverification.roblox.com/v1/users/{uid}"
         try:
             conf = self._request("GET", f"{base}/configuration")
@@ -131,14 +153,20 @@ class RobloxClient:
             if not code:
                 raise VerificationRequired("Roblox asked for a 2-step code and none was given.")
             def verify(code):
-                return self._request("POST", f"{base}/challenges/{media}/verify",
-                                     json={"challengeId": inner, "actionType": action, "code": code})["verificationToken"]
+                try:
+                    return self._request("POST", f"{base}/challenges/{media}/verify",
+                                         json={"challengeId": inner, "actionType": action, "code": code})["verificationToken"]
+                except RobloxError as e:
+                    if e.status != 400:
+                        raise
+                    raise CodeRejected("Roblox didn't accept the 2-step code.", media) from e
             try:
                 token = verify(code)
-            except RobloxError as e:
-                if media != "authenticator" or e.status != 400:
+            except CodeRejected:
+                again = self.code_source(media) if media == "authenticator" else None
+                if not again:
                     raise
-                token = verify(self.code_source(media))  # one more try with the next 30-second code
+                token = verify(again)  # one more try with the next 30-second code
             done = {"verificationToken": token, "rememberDevice": False, "challengeId": inner, "actionType": action}
             self._request("POST", "https://apis.roblox.com/challenge/v1/continue",
                           json={"challengeId": outer, "challengeType": "twostepverification",

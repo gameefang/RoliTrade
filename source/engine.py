@@ -6,7 +6,6 @@ Shape: you give more items than you get = upgrade, fewer = downgrade; equal coun
 when their biggest item is worth more than your biggest, else a downgrade.
 """
 import bisect
-import copy
 import itertools
 import math
 import random
@@ -117,6 +116,24 @@ class Rules:
         self.flat_robux = st.int(T, "flat offer robux")
         self.max_per_run = st.int(T, "max trades per run")
         self.offload_first = st.ids(T, "items to trade away first")
+        # your items that only ever go out in one kind of trade, and are tried before your other items
+        self.focus = {"downgrade": st.ids(T, "focus on downgrading"), "upgrade": st.ids(T, "focus on upgrading")}
+        both = sorted(self.focus["downgrade"] & self.focus["upgrade"])
+        if both:
+            raise ValueError(f"[{T}] item {both[0][:40]} is on both focus lists; an item can focus on downgrading "
+                             f"or on upgrading, not both")
+        for kind, ids in self.focus.items():
+            if ids and kind not in self.kinds:
+                raise ValueError(f"[{T}] focus on {kind[:-1]}ing lists items, but trade mode is {mode}s only, so "
+                                 f"they'd never be traded. Set trade mode to both, or empty that list")
+        self.focus_ids = self.focus["downgrade"] | self.focus["upgrade"]
+        self.give_first = self.offload_first | self.focus_ids
+        # your items worth less or more than these are never offered (blank or 0 = no limit)
+        self.offer_worth_min = st.opt_float(T, "minimum worth of item to offer") or 0
+        self.offer_worth_max = st.opt_float(T, "maximum worth of item to offer") or math.inf
+        if self.offer_worth_min > self.offer_worth_max:
+            raise ValueError(f"[{T}] minimum worth of item to offer ({self.offer_worth_min:g}) is above the maximum "
+                             f"({self.offer_worth_max:g}), so nothing could ever be offered")
         cap = st.opt_float(T, "premium daily trade cap")
         self.daily_cap = 100 if cap is None else int(cap)   # 0 = no cap of our own; Roblox still refuses past its limit
         if self.daily_cap < 0:
@@ -127,6 +144,7 @@ class Rules:
         self.send_delay = st.float(T, "trade send delay seconds")
 
         self.trade_for_rares = st.bool(FG, "trade for rares")
+        self.trade_for_hyped = st.bool(FG, "trade for hyped")
         self.trade_for_faces = st.bool(FG, "trade for faces")
         self.trade_for_gears = st.bool(FG, "trade for gears")
 
@@ -175,26 +193,27 @@ class Rules:
         TA = "Trade ads"
         self.post_ads = st.bool(TA, "post trade ads")                 # on Rolimons
         self.post_routility = st.bool(TA, "post routility ads")
-        self.ad_auto_request = st.bool(TA, "auto pick ad request items")
         self.ad_minutes = max(15.0, st.float(TA, "minutes between ads"))
-        self.ad_offer_ids = st.ids(TA, "ad offer item ids")
-        self.ad_request_ids = st.ids(TA, "ad request item ids")
+        # a side's list holds item IDs and "auto" entries: each "auto" is a slot the bot fills for every ad
+        self.ad_offer_auto, self.ad_request_auto = (
+            sum(x.strip().lower() == AD_AUTO for x in st.raw(TA, key).split(","))
+            for key in ("ad offer item ids", "ad request item ids"))
+        self.ad_offer_ids = {i for i in st.ids(TA, "ad offer item ids") if i.lower() != AD_AUTO}
+        self.ad_request_ids = {i for i in st.ids(TA, "ad request item ids") if i.lower() != AD_AUTO}
         for key, ids in (("ad offer item ids", self.ad_offer_ids), ("ad request item ids", self.ad_request_ids)):
             odd = sorted(i for i in ids if not (i.isascii() and i.isdigit()))
             if odd:
-                raise ValueError(f"[{TA}] {key} must be item IDs (numbers), got {odd[0][:40]!r}")
+                raise ValueError(f"[{TA}] {key} must be item IDs (numbers) or {AD_AUTO}, got {odd[0][:40]!r}")
         self.ad_tags = [t.strip().lower() for t in st.text(TA, "ad request tags").split(",") if t.strip()]
         bad = [t for t in self.ad_tags if t not in AD_TAGS]
         if bad:
             raise ValueError(f"[{TA}] unknown ad request tag {bad[0]!r}; use any of {', '.join(AD_TAGS)}")
-        if len(self.ad_offer_ids) > 4:
+        if len(self.ad_offer_ids) + self.ad_offer_auto > 4:
             raise ValueError(f"[{TA}] a trade ad offers at most 4 items")
-        if len(self.ad_request_ids) + len(self.ad_tags) > 4:
+        if len(self.ad_request_ids) + self.ad_request_auto + len(self.ad_tags) > 4:
             raise ValueError(f"[{TA}] a trade ad asks for at most 4 items and tags together")
-        if (self.post_ads or self.post_routility) and not (self.ad_request_ids or self.ad_tags or self.ad_auto_request):
-            raise ValueError(f"[{TA}] give the ad at least one item or tag to ask for, or turn on auto-pick")
-        if self.ad_auto_request and len(self.ad_tags) >= 4:
-            raise ValueError(f"[{TA}] auto-pick needs a free slot to ask for items: use at most 3 tags with it")
+        if (self.post_ads or self.post_routility) and not (self.ad_request_ids or self.ad_tags or self.ad_request_auto):
+            raise ValueError(f"[{TA}] give the ad at least one item or tag to ask for")
         self.webhook = st.text(DN, "webhook url")
         self.notify_good_inbound = st.bool(DN, "notify good inbound")
         self.ping_good_inbound = st.bool(DN, "ping everyone on good inbounds")
@@ -263,6 +282,8 @@ class Rules:
         self.counter_robux_inbounds = st.bool(IS, "counter robux inbounds")
         self.max_counters_per_user = st.int(IS, "max counters per user")
         self.counter_reset_hours = st.float(IS, "counter reset hours")
+        self.decline_bad = st.bool("Auto-decline", "decline bad inbounds")
+        self.decline_below = st.float("Auto-decline", "decline below pct")
 
     @staticmethod
     def _band(lo, hi, name):
@@ -312,26 +333,21 @@ class Rules:
         bands = [self.bands[kind]] + [b[kind] for _, b in self.tiers]
         return min(b[0] for b in bands), max(b[1] for b in bands)
 
-    def for_ad(self, n_give, slots):
-        """These rules for picking what a trade ad asks for: the ad's n_give items are the whole give side, and the
-        ask has room for `slots` items. Your get-side item counts still apply where the slots allow (else 1 to
-        slots); gain bands, tiers, RAP limits and the centerpiece rule are unchanged."""
-        r = copy.copy(self)
-        r.shapes = {}
-        for kind in self.kinds:
-            get = self.shapes[kind][1]
-            get = range(max(1, get.start), min(get.stop, slots + 1)) or range(1, slots + 1)
-            r.shapes[kind] = (range(n_give, n_give + 1), get)
-        r.give_sizes = [n_give]
-        r.get_sizes = sorted({n for _, get in r.shapes.values() for n in get})
-        r.max_same_request = 0
-        return r
-
     # ---- items ----
 
     def offerable(self, inst, item, held):
         """Whether this copy of yours may go in a trade; held is held_back(your inventory)."""
-        return item is not None and item.worth > 0 and not inst["on_hold"] and inst["ciid"] not in held
+        return (item is not None and item.worth > 0 and not inst["on_hold"] and inst["ciid"] not in held
+                and not self.kept_by_worth(item))
+
+    def kept_by_worth(self, item):
+        """Whether your 'never offer items worth less/more than' limits keep this item of yours out of trades."""
+        return not self.offer_worth_min <= item.worth <= self.offer_worth_max
+
+    def declines(self, kind, gain):
+        """Whether Auto-decline turns down an inbound of this kind and gain %: below your decline line, and
+        below where a good inbound of that kind starts (so a line set too high never declines a good one)."""
+        return self.decline_bad and gain < min(self.decline_below, self.good_bands[kind][0])
 
     def held_back(self, instances):
         """The ciids of your copies the NFT list keeps out of every trade: all copies of an "ID" entry, N copies of
@@ -358,6 +374,8 @@ class Rules:
             return "projected"
         if item.rare and not self.trade_for_rares:
             return "rare"
+        if item.hyped and not item.custom and not self.trade_for_hyped:  # a custom value is yours to trust
+            return "hyped"
         if asset_type == FACE and not self.trade_for_faces:
             return "face"
         if asset_type == GEAR and not self.trade_for_gears:
@@ -398,6 +416,9 @@ class Rules:
             return None
         if len(give.pairs) == len(get.pairs) and ("upgrade" if get.top > give.top else "downgrade") != kind:
             return None
+        wrong = self.focus["upgrade" if kind == "downgrade" else "downgrade"]
+        if wrong and not wrong.isdisjoint(give.asset_ids):
+            return None  # gives an item kept for the other kind of trade
         if self.strict_centerpiece:
             pct = self.centerpiece_pct[kind] / 100
             if kind == "downgrade" and get.top > pct * give.top:
@@ -421,6 +442,7 @@ class Rules:
         return Trade(give, get, kind, gain, 1.0 if hi == lo else (gain - lo) / (hi - lo))
 
 
+AD_AUTO = "auto"  # in a trade ad's item list: a slot the bot fills with an item it picks
 AD_TAGS = ("any", "demand", "rares", "robux", "upgrade", "downgrade", "rap", "wishlist", "projecteds", "adds")
 
 
@@ -456,9 +478,9 @@ def _combos(pairs, size):
 
 def build_offers(rules, pairs):
     """{give size: (sides sorted by worth, their worths)} from your offerable (instance, Item) pairs."""
-    if len(pairs) > MAX_OFFER_ITEMS:  # items to trade away first are always kept in the sample
-        first = [p for p in pairs if p[1].asset_id in rules.offload_first][:MAX_OFFER_ITEMS]
-        rest = [p for p in pairs if p[1].asset_id not in rules.offload_first]
+    if len(pairs) > MAX_OFFER_ITEMS:  # items to trade away first and focus items are always kept in the sample
+        first = [p for p in pairs if p[1].asset_id in rules.give_first][:MAX_OFFER_ITEMS]
+        rest = [p for p in pairs if p[1].asset_id not in rules.give_first]
         pairs = first + random.sample(rest, min(len(rest), MAX_OFFER_ITEMS - len(first)))
     out = {}
     for n in rules.give_sizes:

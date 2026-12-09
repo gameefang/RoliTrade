@@ -199,6 +199,8 @@ align-items:center;justify-content:center;gap:3px;padding:6px;text-align:center;
 .ad-tags>span{font-size:13px;color:var(--muted);margin-right:4px}
 .ad-tags button{padding:6px 11px 6px 6px;font-size:13px;border-radius:999px;background:var(--panel2);color:var(--fg);border:1px solid var(--line);gap:7px}
 .ad-tags button i{width:20px;height:20px;border-radius:7px;display:grid;place-items:center;background:var(--c);color:#04140e;font:800 11px/1 var(--head);font-style:normal}
+.ad-tags button.auto{--c:#3ee6a8;border:2px solid var(--c);box-shadow:0 0 0 3px color-mix(in srgb,var(--c) 22%,transparent);font-weight:700}
+.ad-slot.auto{--c:#3ee6a8;border:2px solid var(--c)}
 .ad-tags button.on{border-color:var(--c);background:color-mix(in srgb,var(--c) 16%,var(--panel2))}
 .ad-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:10px;padding:12px;max-height:470px;overflow:auto}
 .ad-item{position:relative;flex-direction:column;gap:4px;padding:10px 8px;border-radius:14px;background:var(--panel2);color:var(--fg);border:1px solid var(--line);
@@ -719,7 +721,7 @@ const TAGS=[['any','Any','✱','#3ee6a8'],['demand','Demand','D','#ffc14d'],['ra
  ['upgrade','Upgrade','↑','#38c8f0'],['downgrade','Downgrade','↓','#5ab0ff'],['rap','RAP','R$','#ff9f6b'],['wishlist','Wishlist','♥','#ff7aa8'],
  ['projecteds','Projecteds','P','#ff6b78'],['adds','Adds','+','#9be36a']];
 const TAG=Object.fromEntries(TAGS.map(t=>[t[0],t]));
-const split=v=>v.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
+const split=v=>v.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean),AUTO='auto',real=l=>l.filter(x=>x!==AUTO);
 let offer=split(inOffer.value),req=split(inReq.value),tags=split(inTags.value).filter(t=>TAG[t]);
 let tab='inv',data=null,loading=false,q='',minDemand=-1,hideProj=false;const thumbs={};
 const $=s=>box.querySelector(s),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -729,13 +731,15 @@ const img=id=>thumbs[id]?`<img src="${esc(thumbs[id])}" alt="" loading="lazy">`:
 function save(){inOffer.value=offer.join(',');inReq.value=req.join(',');inTags.value=tags.join(',');
  inOffer.dispatchEvent(new Event('change',{bubbles:true}));}
 function sides(){
- const side=(list,kind)=>{const out=list.map(id=>{const it=info(id);return `<div class="ad-slot">${img(id).replace('<div class="ph"></div>','<div class="ph" style="width:56%;aspect-ratio:1"></div>')}
-  <b title="${esc(it.name)}">${esc(it.name)}</b><span>${fmt(worth(it))}</span><button type="button" class="x" data-rm="${kind}:${esc(id)}" aria-label="Remove">✕</button></div>`;});
+ const side=(list,kind)=>{const out=list.map((id,n)=>{if(id===AUTO)return `<div class="ad-slot tag auto"><div class="ti">?</div><b>Bot auto-picked item</b>
+  <span>new each ad</span><button type="button" class="x" data-rm="${kind}:${n}" aria-label="Remove">✕</button></div>`;
+  const it=info(id);return `<div class="ad-slot">${img(id).replace('<div class="ph"></div>','<div class="ph" style="width:56%;aspect-ratio:1"></div>')}
+  <b title="${esc(it.name)}">${esc(it.name)}</b><span>${fmt(worth(it))}</span><button type="button" class="x" data-rm="${kind}:${n}" aria-label="Remove">✕</button></div>`;});
   if(kind==='req')tags.forEach(t=>out.push(`<div class="ad-slot tag" style="--c:${TAG[t][3]}"><div class="ti">${TAG[t][2]}</div><b>${TAG[t][1]}</b>
    <button type="button" class="x" data-rm="tag:${t}" aria-label="Remove">✕</button></div>`));
   while(out.length<4)out.push(`<button type="button" class="ad-slot empty" data-pick="${kind}" aria-label="Add">+</button>`);return out.join('');};
  $('#ad-offer-slots').innerHTML=side(offer,'offer');$('#ad-req-slots').innerHTML=side(req,'req');
- const tot=list=>list.reduce((a,id)=>{const it=info(id);return [a[0]+worth(it),a[1]+it.rap];},[0,0]);
+ const tot=list=>real(list).reduce((a,id)=>{const it=info(id);return [a[0]+worth(it),a[1]+it.rap];},[0,0]);
  const o=tot(offer),r=tot(req);
  $('#ad-offer-tot').innerHTML=`<span>Value <b>${fmt(o[0])}</b></span><span>RAP <b>${fmt(o[1])}</b></span>`;
  $('#ad-req-tot').innerHTML=`<span>Value <b>${fmt(r[0])}</b></span><span>RAP <b>${fmt(r[1])}</b></span>`;
@@ -757,7 +761,7 @@ function results(){
 function grid(){$('.ad-grid').innerHTML=results();loadThumbs();}
 function render(){sides();grid();}
 async function loadThumbs(){if(!data)return;const ids=[...box.querySelectorAll('[data-add]')].map(b=>b.dataset.add)
- .concat(offer,req).filter(id=>!(id in thumbs)).slice(0,100);if(!ids.length)return;ids.forEach(id=>thumbs[id]=thumbs[id]||'');
+ .concat(real(offer),real(req)).filter(id=>!(id in thumbs)).slice(0,100);if(!ids.length)return;ids.forEach(id=>thumbs[id]=thumbs[id]||'');
  try{Object.assign(thumbs,await (await fetch('/api/thumbs?ids='+ids.join(','))).json());}catch(_){return;}
  box.querySelectorAll('[data-add] .ph').forEach(ph=>{const id=ph.closest('[data-add]').dataset.add;if(thumbs[id])ph.outerHTML=`<img src="${esc(thumbs[id])}" alt="">`;});
  sides();}
@@ -775,8 +779,11 @@ function setTab(t){tab=t;box.querySelectorAll('.ad-tabs button').forEach(b=>b.cl
 function full(kind){return kind==='offer'?offer.length>=4:req.length+tags.length>=4;}
 function note(t){const n=$('#ad-note');n.textContent=t;clearTimeout(note.t);note.t=setTimeout(()=>{n.textContent='';},2600);}
 box.addEventListener('click',ev=>{const t=ev.target.closest('button,[data-side]');if(!t)return;
- if(t.dataset.rm){const [k,id]=t.dataset.rm.split(':');if(k==='offer')offer=offer.filter(x=>x!==id);else if(k==='req')req=req.filter(x=>x!==id);
+ if(t.dataset.rm){const [k,id]=t.dataset.rm.split(':');if(k==='offer')offer.splice(+id,1);else if(k==='req')req.splice(+id,1);
   else tags=tags.filter(x=>x!==id);save();render();return;}
+ if('auto' in t.dataset){const kind=tab==='inv'?'offer':'req';
+  if(full(kind))return note(kind==='offer'?'An ad offers at most 4 items.':'An ad asks for at most 4 items and tags together.');
+  (kind==='offer'?offer:req).push(AUTO);save();render();return note(kind==='offer'?'Added to You offer: a random item of yours each ad.':'Added to You ask for: a random valued item each ad.');}
  if(t.dataset.pick){setTab(t.dataset.pick==='offer'?'inv':'all');$('.ad-q').focus();return;}
  if(t.dataset.tab){setTab(t.dataset.tab);return;}
  if(t.dataset.tag){const g=t.dataset.tag;if(tags.includes(g))tags=tags.filter(x=>x!==g);else if(full('req'))return note('An ad asks for at most 4 items and tags together.');
@@ -899,14 +906,16 @@ def _ad_builder(st, names):
             f'<div class="adb" id="adb"><div class="ad-sides">'
             f'{side("offer", "You offer", "your items")}<div class="ad-hint" id="ad-offer-hint">Empty: your 4 most valuable '
             f'tradable items are offered.</div></div>'
-            f'{side("req", "You ask for", "items + tags")}<div class="ad-hint">Up to 4 items and tags together. With '
-            f'Auto-pick what to ask for on, the bot picks the items for each ad and only the tags here are used.</div></div>'
+            f'{side("req", "You ask for", "items + tags")}<div class="ad-hint">Up to 4 items and tags together.</div></div>'
             f'</div><div class="ad-pick"><div class="ad-bar"><div class="ad-tabs"><button type="button" data-tab="inv">Your items'
             f'</button><button type="button" data-tab="all">All items</button></div><input class="ad-q" autocomplete="off" '
             f'aria-label="Search items"><select class="ad-dem" aria-label="Minimum demand"><option value="-1">Any demand</option>'
             f'<option value="1">Low or better</option><option value="2">Normal or better</option><option value="3">High or better'
             f'</option></select><label><span class="switch"><input type="checkbox" class="ad-proj"><span></span></span>Hide '
-            f'projected</label></div><div class="ad-tags"><span>Ask for:</span>{tags}</div><div class="ad-grid"></div></div>'
+            f'projected</label></div><div class="ad-tags"><span>Ask for:</span>{tags}<button type="button" class="auto" data-auto title="Adds a slot '
+            f'the bot fills for every ad, on the side you have selected above. You offer: a random tradable item of yours '
+            f'(valued first, never one your NFT list keeps). You ask for: random valued items that pass your What to ask for filters, adding up to about '
+            f'what the ad offers."><i>?</i>Bot auto-picked item</button></div><div class="ad-grid"></div></div>'
             f'<div class="ad-hint" id="ad-note" role="status"></div></div></div>')
 
 
@@ -1231,7 +1240,7 @@ def import_settings(text):
            if lo < (-10 if k == "upgrade" else 0)]
     warn = f" Check Trade rules first: {'; '.join(odd)}, which loses value." if odd else ""
     return (f"Imported {n} settings. Your webhook, auto-accept and Robux settings, never-trade list, blocked users "
-            f"and items to trade away first are unchanged.{warn}")
+            f"and your trade-away-first and focus lists are unchanged.{warn}")
 
 
 def set_custom_value(item, value):
@@ -1306,7 +1315,8 @@ def save_secret(user_id, secret):
         return str(err)
     accounts.set_secret(user_id, secret)
     return (f"2-step secret saved (encrypted). Current code: {twostep.totp(secret)}. If that matches your "
-            f"authenticator app right now, it's the right secret.")
+            f"authenticator app right now, it's the right secret. If it doesn't, double-check the secret, and sync "
+            f"your Windows clock (Windows Settings > Time & language > Date & time > Sync now).")
 
 
 # (not a reset or an import: those would replace a good cloud backup before you've looked at the result)

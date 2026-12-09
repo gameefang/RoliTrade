@@ -21,7 +21,7 @@ import tradecard
 import twostep
 from config import DATA_DIR, ROOT, Settings, load_json, save_json
 from owners import OwnerIndex
-from roblox_api import RateLimited, RobloxBusy, RobloxClient, RobloxError, VerificationRequired
+from roblox_api import CodeRejected, RateLimited, RobloxBusy, RobloxClient, RobloxError, VerificationRequired
 from rolimons import Busy, Rolimons
 from routility import DAILY_CAP as ROUTILITY_DAILY_CAP, RoUtility
 from sales import SalesChecker
@@ -51,7 +51,8 @@ ACTIVITY_KEEP = 5000             # activity records kept besides completed trade
 SHARED_PREFETCH = 4000           # owners per cycle whose Rolimons info is asked of the server before matching
 SHARED_PLAYER_SECONDS = 86400    # the server's Rolimons info for a trader is used instead of a lookup while this fresh
 MAX_PLAYER_REPORTS = 1000        # own Rolimons lookups held for the server at most (sent with the next fetch)
-AUTO_PICK_TRIES = 8                # random samples tried per trade kind when auto-picking what a trade ad asks for
+AUTO_PICK_TRIES = 40               # random picks tried for a trade ad's bot-picked ask, keeping the closest
+AUTO_PICK_BAND = (0.85, 1.10)      # a bot-picked ask is good once it adds up to this share of what the ad offers
 AD_POLL_SECONDS = 90             # how often Rolimons' recent trade ads are read (each read covers the last few minutes)
 AD_KEEP_SECONDS = 1800           # a trade ad counts as current this long after it was posted
 ACTIVE_DAYS = (1, 3)             # owners online within 1 day are checked first, then within 3 days, then the rest
@@ -123,6 +124,9 @@ def settings_summary(rules):
     lines.append(f"Asking for {' and '.join(asks) or 'nothing (both item kinds are off)'}"
                  f"{f', never {len(rules.nfr)} NFR item(s)' if rules.nfr else ''}"
                  f"{f'; never offering {len(rules.nft)} NFT item(s)' if rules.nft else ''}.")
+    for kind, ids in rules.focus.items():
+        if ids:
+            lines.append(f"Focus: {len(ids)} item(s) only go out in {kind}s, and are tried first.")
     lines.append(f"Inbound: counters {'on' if rules.counter else 'off'}, outbound canceller "
                  f"{'on' if rules.cancel_enabled else 'off'}. Change any of this on the Settings page.")
     return lines
@@ -296,6 +300,17 @@ class Bot:
                         raise
                     self._set(name, f"Roblox refused a request ({e}). Trying again in 5 min.", part)
                     self.stop_event.wait(300)
+        except CodeRejected as e:
+            log.warning(f"[{name}] Roblox's answer to the 2-step code: {e.__cause__}")
+            if e.media != "authenticator":
+                fix = "Double-check you typed the newest code Roblox sent"
+            elif next((a for a in accounts.load() if a["user_id"] == acc["user_id"]), acc).get("secret_enc"):
+                fix = ("Double-check the authenticator secret saved for this account on the Accounts page (remove it and "
+                       "save the setup key again: the code shown after saving should match your authenticator app), and "
+                       "sync your Windows clock (Windows Settings > Time & language > Date & time > Sync now)")
+            else:
+                fix = "Double-check you typed the newest code from your authenticator app (it changes every 30 seconds)"
+            self._set(name, f"Stopped: {e} {fix}, then start again.", part)
         except VerificationRequired as e:
             self._set(name, f"Stopped: {e} Add the account's authenticator secret on the Accounts page "
                             f"(or type the code on the Dashboard when asked), then start again.", part)
@@ -365,7 +380,8 @@ class Bot:
                 continue
             offers, n_offer = self._offers(client, rules, items)
             if not offers:
-                self._set(name, "No tradable items to offer (all on hold, NFT, or not on Rolimons). Retrying in 10 min.")
+                self._set(name, "No tradable items to offer (all on hold, NFT, outside your 'never offer' value limits, or not on "
+                                "Rolimons). Retrying in 10 min.")
                 self.stop_event.wait(600)
                 continue
             self._set(name, f"Offering from {n_offer} item(s); "
@@ -492,10 +508,10 @@ class Bot:
         """pick_trade, re-picking without any asked-for item whose sales say no. An item that's a small part of
         what you'd get ('small item share pct') is judged leniently: its sales rate doesn't matter and its
         cheapest listing has a lower bar. Sales are only looked up for items in a candidate trade, so most
-        inventories cost no extra calls. Trades giving away an item from 'items to trade away first' are
-        looked for before any other."""
-        if rules.offload_first:
-            first = engine.offers_giving(offers, rules.offload_first)
+        inventories cost no extra calls. Trades giving away an item from 'items to trade away first' or a
+        focus list are looked for before any other."""
+        if rules.give_first:
+            first = engine.offers_giving(offers, rules.give_first)
             t = self._pick_clean_from(client, rules, first, pairs, requested, kinds) if first else None
             if t is not None:
                 return t
@@ -720,18 +736,19 @@ class Bot:
             ts = self.scanned.data.get(user_id)
         return ts is not None and time.time() - ts < days * DAY
 
-    def _user_ok(self, rules, info):
+    def _filtered_out(self, rules, info):
+        """Which of your trader filters rules this trader out (short, for the cycle summary), or None if they pass."""
         if not info or info.get("terminated"):
-            return False
+            return "not on Rolimons"
         if rules.verified_only and "verified" not in (info.get("rolibadges") or {}):
-            return False
+            return "not verified"
         if rules.max_days_offline is not None:
             last = info.get("last_online")
             if not last or time.time() - last > rules.max_days_offline * DAY:
-                return False
+                return "offline too long"
         if rules.max_user_rap is not None and (info.get("rap") or 0) > rules.max_user_rap:
-            return False
-        return True
+            return "RAP too high"
+        return None
 
     def _trade_for(self, client, name, rules, items, offers, their_id, requested):
         """(trade, None, their Rolimons info) with this user, or (None, why not, None).
@@ -743,8 +760,7 @@ class Bot:
         info = self._player(name, their_id)
         if info is False:
             return None, None, None  # stopped while waiting on Rolimons
-        why = ("can't be traded with" if info and info.get("premium") is False
-               else None if self._user_ok(rules, info) else "didn't pass your trader filters")
+        why = "can't be traded with" if info and info.get("premium") is False else self._filtered_out(rules, info)
         if why is None:
             try:
                 can_trade = client.can_trade_with(their_id)
@@ -767,7 +783,11 @@ class Bot:
                     ad = self._ads.get(their_id)
                 if ad and time.time() - ad["at"] < AD_KEEP_SECONDS:
                     t = self._pick_for_ad(client, rules, offers, pairs, requested, ad)
-                sent = self.kinds_this_window(client.user_id) if rules.balance_kinds and t is None else Counter()
+                if t is None and rules.focus_ids:
+                    # focus items come before the upgrade/downgrade balance: each only fits its own kind
+                    focus = engine.offers_giving(offers, rules.focus_ids)
+                    t = self._pick_clean_from(client, rules, focus, pairs, requested, None) if focus else None
+                sent =self.kinds_this_window(client.user_id) if rules.balance_kinds and t is None else Counter()
                 for kinds in rules.kind_order(sent) if t is None else ():
                     t = self._pick_clean(client, rules, offers, pairs, requested, kinds)
                     if t is not None:
@@ -814,7 +834,7 @@ class Bot:
         if time.time() - info.get("at", 0) > SHARED_PLAYER_SECONDS:
             return None
         player = _from_shared(info)
-        return bool(player) and player.get("premium") is not False and self._user_ok(rules, player)
+        return bool(player) and player.get("premium") is not False and self._filtered_out(rules, player) is None
 
     def _player(self, name, their_id):
         """Rolimons info for a trader (None if Rolimons has none): the server's copy while it's fresh, else a lookup
@@ -1062,71 +1082,78 @@ class Bot:
 
     def _build_ad(self, client, name, rules, cache):
         """(offer pairs, request asset ids, note for the log) for this account's next trade ad, or None (with a
-        status saying why). Offers 'ad offer item ids' you still own, else your 4 most valuable tradable items, never
-        copies your NFT list keeps or items on hold. Asks for 'ad request item ids', or with auto-pick on, items the
-        bot chose for this offer (see _auto_request)."""
+        status saying why). Offers 'ad offer item ids' you still own plus a random item of yours per bot-picked
+        slot (valued ones first), or with neither set your 4 most valuable tradable items; never copies your NFT
+        list keeps or items on hold. Asks for 'ad request item ids' plus the bot-picked ones (see _auto_request)."""
         held = rules.held_back(cache.mine)
-        pairs = [(i, it) for i, it in _pairs(cache.mine, cache.items)
-                 if it is not None and not i["on_hold"] and i["ciid"] not in held]
-        if rules.ad_offer_ids:
-            pairs = [p for p in pairs if p[1].asset_id in rules.ad_offer_ids]
-        pairs = sorted(pairs, key=lambda p: p[1].worth, reverse=True)[:4]
+        mine = [(i, it) for i, it in _pairs(cache.mine, cache.items) if rules.offerable(i, it, held)]
+        pairs = [p for p in mine if p[1].asset_id in rules.ad_offer_ids] if rules.ad_offer_ids or rules.ad_offer_auto else mine
+        pairs = sorted(pairs, key=lambda p: p[1].worth, reverse=True)[:4 - rules.ad_offer_auto]
+        if rules.ad_offer_auto:
+            offered = {it.asset_id for _, it in pairs}
+            spare = list({it.asset_id: (i, it) for i, it in mine if it.asset_id not in offered}.values())
+            random.shuffle(spare)
+            spare.sort(key=lambda p: not p[1].valued)  # valued items first, RAP-only ones only to fill what's left
+            pairs += spare[:rules.ad_offer_auto]
         if not pairs:
             self._status(name, "Trade ads: none of the items to offer are in this inventory (or all are on hold or "
-                               "kept by your NFT list).", "inbound")
+                               "kept by your NFT list or value limits).", "inbound")
             return None
-        if not rules.ad_auto_request:
-            return pairs, sorted(rules.ad_request_ids), ""
-        # with no items to offer set, fewer of your top items are tried too: 4 items can only make an upgrade
-        # (a side holds at most 4), while a downgrade needs a smaller offer
-        sizes = [len(pairs)] if rules.ad_offer_ids else range(len(pairs), 0, -1)
-        t = next((t for n in sizes if (t := self._auto_request(client, rules, cache, pairs[:n])) is not None), None)
-        if t is not None:
-            return list(t.give.pairs), [it.asset_id for _, it in t.get.pairs], f" (auto-picked: a {t.kind} at {t.gain_pct:+.1f}%)"
-        why = (f"auto-pick found no items to ask for that make a trade inside your settings with "
-               f"{', '.join(it.name for _, it in pairs)} (gain bands, item counts, minimum valued portion, item minimums)")
-        if rules.ad_tags:  # the ad still goes up, asking with the tags alone
-            return pairs, [], f" ({why}, so it asks with just your tags)"
-        self._status(name, f"Trade ads: {why}. Trying again in 10 min.", "inbound")
-        if time.time() - self._skip_logged.get(("ad pick", name), 0) >= SKIP_LOG_SECONDS:
-            self._skip_logged[("ad pick", name)] = time.time()
-            log.info(f"[{name}] Trade ads: {why}, and the ad has no tags to ask with instead. Not posting; add a tag "
-                     f"or change what it offers.")
-        return None
+        request, how = sorted(rules.ad_request_ids), ""
+        if rules.ad_request_auto:
+            picked = self._auto_request(client, rules, cache, pairs)
+            if picked:
+                request += [it.asset_id for it in picked]
+                asked = sum(cache.items[a].worth for a in request if a in cache.items)
+                how = f" (asks picked by the bot; asking {asked:,} for {sum(it.worth for _, it in pairs):,})"
+            elif request or rules.ad_tags:
+                how = " (the bot found no items to pick that pass your What to ask for filters, so it asks with just the rest)"
+            else:
+                self._status(name, "Trade ads: the bot found no items to ask for that pass your What to ask for filters. "
+                                   "Trying again in 10 min.", "inbound")
+                return None
+        return pairs, request, how
 
     def _auto_request(self, client, rules, cache, pairs):
-        """Auto-pick: the trade (engine.Trade) the ad asks for, with the ad's items as your whole side. Its get side
-        is items you may ask for (every What to ask for filter, the NFR list, faces/gears, sales checks), never one
-        you're offering, inside your gain bands, tiers, RAP limits and item counts, in the slots the tags leave.
-        A fresh random sample each ad, so the asks vary. None if nothing fits."""
-        ad_rules = rules.for_ad(len(pairs), 4 - len(rules.ad_tags))
-        give = engine.Side.of(pairs)
-        if give.worth <= 0:
-            return None
-        offers = {len(pairs): ([give], [give.worth])}
-        ranges = engine.request_worth_ranges(ad_rules, offers)  # {kind: [(low, high)]} for one asked-for item
-        fits = lambda it, kinds: any(lo <= it.worth <= hi for k in kinds for lo, hi in ranges.get(k, ()))
-        offered = {it.asset_id for _, it in pairs}
-        pool = [it for aid, it in cache.items.items() if aid not in offered and fits(it, ad_rules.kinds)
-                and rules.request_reject(it, self._type(aid)) is None]
+        """The items (rolimons.Item) for the ad's bot-picked ask slots: random valued items you'd ask for in a trade
+        (every What to ask for filter: NFR list, projected, faces/gears, rares, trend, demand, item minimums, and the
+        sales checks), never one offered or already asked for, that with the items you chose add up to about what
+        the ad offers (AUTO_PICK_BAND; your gain bands and item counts play no part). A fresh pick each ad; the
+        closest of AUTO_PICK_TRIES when none lands in the band. [] if there are no such items."""
+        skip = {it.asset_id for _, it in pairs} | rules.ad_request_ids
+        offer = sum(it.worth for _, it in pairs)
+        target = offer - sum(cache.items[a].worth for a in rules.ad_request_ids if a in cache.items)
+        if target <= 0:
+            return []
+        pool = [it for aid, it in cache.items.items() if it.valued and it.value <= 1.2 * target and aid not in skip]
         self._ensure_types(client, {it.asset_id for it in pool})  # faces and gears are left out before picking
         pool = [it for it in pool if rules.request_reject(it, self._type(it.asset_id)) is None
-                and not ((v := self.sales.cached(it, rules, small=True)) and v.bad)]
-        # each kind on its own, in random order, from the items that suit it (an upgrade's few big items would
-        # otherwise drown among a downgrade's many small ones)
-        for kind in random.sample(ad_rules.kinds, len(ad_rules.kinds)):
-            kpool = [it for it in pool if fits(it, (kind,))]
-            for _ in range(AUTO_PICK_TRIES):
-                if not kpool:
-                    break
-                sample = random.sample(kpool, min(len(kpool), engine.MAX_REQUEST_ITEMS))
-                theirs = [({"asset_id": it.asset_id, "ciid": None, "on_hold": False}, it) for it in sample]
-                t = self._pick_clean_from(client, ad_rules, offers, theirs, Counter(), (kind,))
-                if t is not None:
-                    return t
-                if len(kpool) <= engine.MAX_REQUEST_ITEMS:
-                    break  # every item was in the sample: another one finds nothing new
-        return None
+                and not ((v := self.sales.cached(it, rules)) and v.bad)]
+        for _ in range(3):  # picks whose sales turn out bad are dropped and picked again
+            picks = self._pick_near(pool, min(rules.ad_request_auto, len(pool)), target, offer)
+            bad = [it for it in picks if self.sales.check(client, it, rules, False).bad]
+            if not bad:
+                return picks
+            pool = [it for it in pool if it not in bad]
+        return [it for it in picks if it not in bad]
+
+    @staticmethod
+    def _pick_near(pool, n, target, offer):
+        """n random items from pool whose values add up to about target (see _auto_request)."""
+        best = (0, [])
+        for attempt in range(AUTO_PICK_TRIES if n else 0):
+            picks, left = [], target
+            for k in range(n, 0, -1):  # split what's left unevenly, so the items differ in size
+                share = left / k * (random.uniform(0.5, 1.5) if k > 1 else 1)
+                free = [it for it in pool if it not in picks]
+                near = [it for it in free if 0.8 * share <= it.value <= 1.2 * share]
+                picks.append(random.choice(near) if near else min(free, key=lambda it: abs(it.value - share)))
+                left -= picks[-1].value
+            if not attempt or abs(left) < abs(best[0]):
+                best = (left, picks)
+            if AUTO_PICK_BAND[0] * offer <= offer - left <= AUTO_PICK_BAND[1] * offer:
+                break
+        return best[1]
 
     def _post_routility(self, client, login, pairs, request, tags):
         """Post the ad on RoUtility, then take down the ads the bot posted there before (RoUtility ads stay up until
@@ -1291,7 +1318,7 @@ class Bot:
             if missing is None and ev is not None and rules.is_good(*ev):
                 good, notes, their_now, missing = self._vet_inbound(client, name, rules, d, theirs, cache)
             if missing and cleanup:
-                if self._decline_missing(client, name, d, cache, missing):
+                if self._decline_inbound(client, name, d, cache, missing):
                     self._mark(client, "inbound", d["id"])
                     continue
             # with auto-accept on, why this one is left for you (None = it will be accepted)
@@ -1308,7 +1335,8 @@ class Bot:
             if good and rules.auto_accept and not held_back and self._accept(client, name, d, ev, mine, theirs):
                 self._mark(client, "inbound", d["id"])
                 continue
-            if capped or self._maybe_counter(client, name, rules, d, good, ev, cache, their_now) == "capped":
+            countered = None if capped else self._maybe_counter(client, name, rules, d, good, ev, cache, their_now)
+            if capped or countered == "capped":
                 if not capped:
                     self._counter_retry_at[name] = time.time() + CAP_RETRY_SECONDS
                 capped = True  # left unhandled so the counter is retried once Roblox allows it again
@@ -1316,6 +1344,12 @@ class Bot:
                 if d["id"] not in checked:
                     self._mark(client, "checked", d["id"])
                 continue
+            # Auto-decline: a clearly bad inbound the bot made no counter for. Never a good one, one carrying
+            # their Robux (the gain doesn't count it), or one with an item Rolimons doesn't list.
+            if (countered is None and not good and ev is not None and not d["theirs"]["robux"]
+                    and rules.declines(*ev)):
+                self._decline_inbound(client, name, d, cache, f"{ev[0]} {ev[1]:+.1f}% is below your "
+                                                              f"{rules.decline_below:+g}% auto-decline line")
             self._mark(client, "inbound", d["id"])
         if capped:
             self._status(name, f"{text} Roblox trade limit hit: {waiting} inbound(s) checked, counters retry at "
@@ -1329,8 +1363,9 @@ class Bot:
         gone = [i["name"] for i in d["mine"]["items"] if i["ciid"] not in held]
         return f"you no longer own {', '.join(gone)}" if gone and held else None
 
-    def _decline_missing(self, client, name, d, cache, reason):
-        """Decline an inbound that can't go through because an item has gone. True if declined."""
+    def _decline_inbound(self, client, name, d, cache, reason):
+        """Decline an inbound (one that can't go through because an item has gone, or a bad one under Auto-decline).
+        True if declined."""
         who = d["partner_name"]
         try:
             client.decline_trade(d["id"])
@@ -1362,7 +1397,7 @@ class Bot:
                     continue
                 known[r["id"]] = d
             missing = self._missing_mine(d, cache)
-            if missing and self._decline_missing(client, name, d, cache, missing):
+            if missing and self._decline_inbound(client, name, d, cache, missing):
                 declined += 1
                 self.stop_event.wait(rules.cancel_cooldown)
         if declined:
@@ -1412,6 +1447,8 @@ class Bot:
             why = "you'd give Robux"
         elif rules.held_back(cache.mine) & {i["ciid"] for i in d["mine"]["items"]}:
             why = "it asks for a copy your NFT list keeps"
+        elif any(it is not None and rules.kept_by_worth(it) for _, it in _pairs(d["mine"]["items"], cache.items)):
+            why = "it asks for an item your 'never offer' value limits keep"
         elif notes:
             why = "an item you'd get may be inflated"
         else:
@@ -1451,7 +1488,8 @@ class Bot:
         return True
 
     def _maybe_counter(self, client, name, rules, d, good, ev, cache, their_now):
-        """Counter one inbound if the settings allow. Returns 'capped' when Roblox refused it with a rate limit.
+        """Counter one inbound if the settings allow. Returns 'countered', 'capped' when Roblox refused it with a
+        rate limit, or None when no counter was made.
         Counters don't count toward the bot's own daily cap, only trades sent from scratch do."""
         who = d["partner_name"]
         if not rules.counter or (good and rules.dont_counter_wins):
@@ -1507,7 +1545,7 @@ class Bot:
         rec = self._record("counter", client, name, trade_id, their_id, who, t.give.pairs, t.get.pairs,
                            (t.kind, t.gain_pct), give_robux=rules.flat_robux)
         self._set(name, f"Countered {who}: {_names(rec['give'])} for {_names(rec['get'])} ({t.gain_pct:+.1f}%)", "inbound")
-        return None
+        return "countered"
 
     def _check_outbounds(self, client, name, rules, cache):
         """Cancel open outbounds you no longer own items for, whose gain has drifted below the cancel floor,

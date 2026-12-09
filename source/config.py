@@ -33,7 +33,7 @@ else:
     ROOT = os.path.dirname(SOURCE)
     DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
-VERSION = "1.3.4"  # compared with the newest GitHub release's tag (see releases.py)
+VERSION = "1.3.5"  # compared with the newest GitHub release's tag (see releases.py)
 CONFIG_PATH = os.path.join(ROOT, "config.cfg")
 DATA_DIR = os.path.join(ROOT, "data")
 
@@ -61,9 +61,13 @@ HELP = {
     ("Trading", "enable strict centerpiece"): "Keep trades balanced around one main item: in a downgrade your biggest item must clearly outsize everything you get, and in an upgrade their biggest item must clearly outsize everything you give.",
     ("Trading", "downgrade centerpiece pct"): "Downgrades: the biggest item you get may be at most this % of your biggest item (90 = at least 10% smaller). Stops '70k for 75k + two tiny items'.",
     ("Trading", "upgrade centerpiece pct"): "Upgrades: your biggest item may be at most this % of the biggest item you get.",
-    ("Trading", "minimum rap sum of trade"): "Total RAP of both sides together must be at least this.",
-    ("Trading", "maximum rap sum of trade"): "Total RAP of both sides together must be at most this.",
+    ("Trading", "minimum rap sum of trade"): "Total RAP of both sides together must be at least this. Blank = no minimum.",
+    ("Trading", "maximum rap sum of trade"): "Total RAP of both sides together must be at most this. Blank = no limit.",
     ("Trading", "items to trade away first"): "Comma-separated asset IDs of your items to get rid of first. With each trader the bot looks for a trade giving one of these before using your other items. Everything else (bands, NFT) still applies.",
+    ("Trading", "focus on downgrading"): "Comma-separated asset IDs of your items the bot should downgrade. These items only ever go out in downgrades (never in an upgrade), and with each trader the bot looks for a trade giving one of them before using your other items, so they get more trades. Needs Trade types on both or downgrades only.",
+    ("Trading", "focus on upgrading"): "Comma-separated asset IDs of your items the bot should upgrade. These items only ever go out in upgrades (never in a downgrade), and with each trader the bot looks for a trade giving one of them before using your other items, so they get more trades. Needs Trade types on both or upgrades only.",
+    ("Trading", "minimum worth of item to offer"): "Your items worth less than this are never offered (worth = Rolimons value, or RAP for RAP-only items; a custom value counts). Like the NFT list, but by value: it covers sent trades, counters, trade ads and auto-accept. Blank or 0 = no limit.",
+    ("Trading", "maximum worth of item to offer"): "Your items worth more than this are never offered, so your big items stay put without listing each one under Never offer (NFT). Covers sent trades, counters, trade ads and auto-accept. Blank or 0 = no limit.",
     ("Trading", "flat offer robux"): "Robux added to your side of every trade sent. 0 = none. Not counted toward gain %.",
     ("Trading", "max trades per run"): "Stop sending after this many trades in one run.",
     ("Trading", "premium daily trade cap"): "Most trades sent in any 24 hours (Roblox's limit is 100).",
@@ -72,6 +76,7 @@ HELP = {
     ("Trading", "accepter recontact days"): "With 'Re-check past partners sooner' on: days before someone you've traded with is checked again.",
     ("Trading", "trade send delay seconds"): "Wait this long between sent trades.",
     ("Item types", "trade for rares"): "Allow asking for items Rolimons marks as rare.",
+    ("Item types", "trade for hyped"): "Allow asking for items Rolimons marks as hyped: their demand comes from a current hype, so their value often drops once it passes. Items you gave a custom value are never skipped for this.",
     ("Item types", "trade for faces"): "Allow asking for faces.",
     ("Item types", "trade for gears"): "Allow asking for gears.",
     ("What to ask for", "nft"): "Not For Trade: comma-separated asset IDs of your items the bot must never offer. Add :N after an ID to keep only N copies and let the extra copies be traded, e.g. 10159600649:1 keeps one (copies on hold count as kept first, then the lowest serials).",
@@ -125,6 +130,8 @@ HELP = {
     ("Outbound canceller", "outbound cancel min downgrade pct"): "Fixed cancel floor for downgrades (only when 'Floor follows your bands' is off).",
     ("Outbound canceller", "outbound cancel min upgrade pct"): "Fixed cancel floor for upgrades (only when 'Floor follows your bands' is off).",
     ("Outbound canceller", "cancel cooldown seconds"): "Wait between cancels.",
+    ("Auto-decline", "decline bad inbounds"): "Decline inbound trades that are clearly bad for you (gain below the % set here) when the bot isn't countering them: counters are off, no counter fits, or that person has had their counters. Never declines a trade inside or above your good-inbound ranges, one with Robux on their side, or one with an item Rolimons doesn't list. Off = they stay in your inbounds.",
+    ("Auto-decline", "decline below pct"): "With 'Decline bad inbounds' on: an inbound is declined when its gain % is below this. -10 = trades that lose you more than 10% of what you give.",
     ("Auto-counter", "max counters per user"): "Stop countering the same person after this many counters. 0 = no limit.",
     ("Auto-counter", "counter reset hours"): "The per-person counter count resets after this many hours. 0 = never.",
     ("Auto-accept", "auto accept trades"): "Accept inbound trades on their own when they land inside the accept bands below and pass every check: both sides still own their items, nothing you'd get is projected, possibly inflated or too slow-selling, you wouldn't give Robux or an NFT item. Accepted trades show up as completed (with the usual Discord alert).",
@@ -139,10 +146,9 @@ HELP = {
     ("Anti-double trade", "check nft items"): "Leave the trade alone when it would take a copy your NFT list keeps. May make the bot a little slower, since it also reads your inventory while watching. Off = the win is accepted even if it takes an NFT item.",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons for every account with Rolimons connected (Accounts page). Ads keep posting in background-only mode too.",
     ("Trade ads", "post routility ads"): "Also post the same ad on RoUtility (routility.io) for every account with RoUtility connected (Accounts page). RoUtility ads stay up until deleted, so the bot takes down the ad it posted last before posting a new one (ads you posted yourself are left alone). RoUtility allows 60 ads a day; the bot stops at 55.",
-    ("Trade ads", "auto pick ad request items"): "Let the bot choose the items the ad asks for, from what it offers: items worth a trade inside your upgrade/downgrade gain bands, RAP limits and item counts, that pass every What to ask for filter (your NFR list, projected, demand, faces, gears, rares...) and the sales checks. Copies your NFT list keeps are never offered. A new pick each ad. While on, the items chosen under You ask for are not used; the tags are, and take up slots.",
     ("Trade ads", "minutes between ads"): "Wait this long between ads (Rolimons allows one every 15 minutes, and about 55 a day; the bot stops at 50).",
-    ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Blank = your 4 most valuable tradable items (copies your NFT list keeps are never offered).",
-    ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Items and tags together: at most 4.",
+    ("Trade ads", "ad offer item ids"): "Comma-separated asset IDs of your items to offer (up to 4). Each 'auto' is a slot the bot fills with a random tradable item of yours for every ad (valued items first). Blank = your 4 most valuable tradable items. Copies your NFT list keeps are never offered.",
+    ("Trade ads", "ad request item ids"): "Comma-separated asset IDs of items to ask for. Each 'auto' is a slot the bot fills for every ad with a random valued item, so the ask adds up to about what the ad offers. Only items you'd ask for in a trade are picked (every What to ask for filter: NFR list, projected, faces, gears, rares, trend, demand, item minimums, and the sales checks); your gain bands don't matter here. Items and tags together: at most 4.",
     ("Trade ads", "ad request tags"): "What to ask for besides items, comma-separated: any, demand, rares, robux, upgrade, downgrade, rap, wishlist, projecteds, adds.",
     ("Variety", "max same request item per run"): "Ask for the same item in at most this many trades per run.",
     ("Who to trade with", "smart targeting"): "Accept Radar: traders who recently accepted a trade from any RoliTrade are checked first, before other owners of the items you'd ask for. To make this work, the Roblox user IDs of people who accept your bot's trades are shared with the RoliTrade server (nothing else about the trade). Off = those IDs aren't shared and owners are checked in random order. Your completed trades are still backed up to the server either way; only private mode stops that.",
@@ -197,6 +203,10 @@ LABELS = {
     ("Trading", "maximum rap sum of trade"): "Max total RAP",
     ("Trading", "flat offer robux"): "Robux added to offers",
     ("Trading", "items to trade away first"): "Trade these away first",
+    ("Trading", "focus on downgrading"): "Focus on downgrading",
+    ("Trading", "focus on upgrading"): "Focus on upgrading",
+    ("Trading", "minimum worth of item to offer"): "Never offer items worth less than",
+    ("Trading", "maximum worth of item to offer"): "Never offer items worth more than",
     ("Trading", "max trades per run"): "Max trades per run",
     ("Trading", "premium daily trade cap"): "Daily send limit",
     ("Trading", "scanned users expiry days"): "Days before re-checking someone",
@@ -204,6 +214,7 @@ LABELS = {
     ("Trading", "accepter recontact days"): "Days before re-checking a partner",
     ("Trading", "trade send delay seconds"): "Seconds between trades",
     ("Item types", "trade for rares"): "Ask for rares",
+    ("Item types", "trade for hyped"): "Ask for hyped items",
     ("Item types", "trade for faces"): "Ask for faces",
     ("Item types", "trade for gears"): "Ask for gears",
     ("What to ask for", "nft"): "Never offer (NFT)",
@@ -251,6 +262,8 @@ LABELS = {
     ("Auto-counter", "counter robux inbounds"): "Counter trades with Robux",
     ("Auto-counter", "max counters per user"): "Max counters per person",
     ("Auto-counter", "counter reset hours"): "Reset that count after (hours)",
+    ("Auto-decline", "decline bad inbounds"): "Decline bad inbounds",
+    ("Auto-decline", "decline below pct"): "Decline when gain % is below",
     ("Outbound canceller", "enable outbound canceller"): "Cancel bad outbounds",
     ("Outbound canceller", "check outbound every minutes"): "Check every (minutes)",
     ("Outbound canceller", "cancel when item not owned"): "Cancel if an offered item is gone",
@@ -276,7 +289,6 @@ LABELS = {
     ("Anti-double trade", "check nft items"): "Check for NFT items",
     ("Trade ads", "post trade ads"): "Post trade ads on Rolimons",
     ("Trade ads", "post routility ads"): "Post trade ads on RoUtility",
-    ("Trade ads", "auto pick ad request items"): "Auto-pick what to ask for",
     ("Trade ads", "minutes between ads"): "Minutes between ads",
     ("Trade ads", "ad offer item ids"): "Items to offer",
     ("Trade ads", "ad request item ids"): "Items to ask for",
@@ -317,9 +329,12 @@ LAYOUT = [
     ]),
     ("items", "What to ask for", "Which items the bot may ask for in a trade, which of yours it must never offer, "
      "and which to get rid of first.", [
-        ("Item lists", [(_WA, "nft"), (_WA, "nfr"), (_T, "items to trade away first")]),
+        ("Item lists", [(_WA, "nft"), (_WA, "nfr"), (_T, "items to trade away first"),
+                        (_T, "focus on downgrading"), (_T, "focus on upgrading"),
+                        (_T, "minimum worth of item to offer"), (_T, "maximum worth of item to offer")]),
         ("Item types", [(_WA, "include valued request items"), (_WA, "include unvalued request items"),
-                               (_IT, "trade for rares"), (_IT, "trade for faces"), (_IT, "trade for gears")]),
+                               (_IT, "trade for rares"), (_IT, "trade for hyped"), (_IT, "trade for faces"),
+                               (_IT, "trade for gears")]),
         ("Item quality", [(_IM, "minimum value of item"), (_IM, "minimum rap of item"),
                                  (_WA, "minimum valued item demand"), (_IM, "minimum trend of item"),
                                  (_WA, "maximum rap of valued request item"),
@@ -340,10 +355,11 @@ LAYOUT = [
         ("Checking people again", [(_T, "scanned users expiry days"), (_T, "recontact accepters"),
                                          (_T, "accepter recontact days")]),
     ]),
-    ("inbound", "Inbound", "What happens when someone sends you a trade: counter-offers, auto-accepting, and which "
-     "inbounds count as good.", [
+    ("inbound", "Inbound", "What happens when someone sends you a trade: counter-offers, auto-declining, auto-accepting, "
+     "and which inbounds count as good.", [
         ("Auto-counter", [(_AC, "counter trades"), (_AC, "dont counter wins"), (_AC, "counter robux inbounds"),
                                  (_AC, "max counters per user"), (_AC, "counter reset hours")]),
+        ("Auto-decline", [("Auto-decline", "decline bad inbounds"), ("Auto-decline", "decline below pct")]),
         ("Auto-accept", [("Auto-accept", "auto accept trades"), ("Auto-accept", "max accepts per day"),
                          ("Auto-accept", "accept upgrade min"), ("Auto-accept", "accept upgrade max"),
                          ("Auto-accept", "accept downgrade min"), ("Auto-accept", "accept downgrade max")]),
@@ -356,7 +372,7 @@ LAYOUT = [
     ("ads", "Trade ads", "Posts trade ads for you on Rolimons and RoUtility on a timer, so traders come to you. "
      "Each account needs that site connected on the Accounts page.", [
         ("Posting", [("Trade ads", "post trade ads"), ("Trade ads", "post routility ads"),
-                     ("Trade ads", "minutes between ads"), ("Trade ads", "auto pick ad request items")]),
+                     ("Trade ads", "minutes between ads")]),
         ("What the ad says", [AD_BUILDER]),
     ]),
     ("discord", "Discord", "Alerts posted to a Discord channel through a webhook (Channel settings → Integrations → "
@@ -474,7 +490,8 @@ def tier_keys():
 
 
 # Settings typed as free text (lists of IDs, the webhook); every other non-switch is a number.
-TEXT_KEYS = {("Trading", "items to trade away first"), ("What to ask for", "nft"),
+TEXT_KEYS = {("Trading", "items to trade away first"), ("Trading", "focus on downgrading"),
+             ("Trading", "focus on upgrading"), ("What to ask for", "nft"),
              ("What to ask for", "nfr"), ("Who to trade with", "blocked user ids"), ("Discord alerts", "webhook url"),
              ("Trade ads", "ad offer item ids"), ("Trade ads", "ad request item ids"), ("Trade ads", "ad request tags"),
              ("Anti-double trade", "watch username")}
@@ -597,7 +614,9 @@ PERSONAL = {("Discord alerts", "webhook url"), ("Privacy", "private mode")}
 # Settings an imported file (someone else's) never changes: each could give items or Robux away without you
 # looking (or is a list about your own items), so you set them yourself. Restoring your own cloud backup does change them.
 IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away first"),
+               ("Trading", "focus on downgrading"), ("Trading", "focus on upgrading"),
                ("Who to trade with", "blocked user ids"),   # lists about your own items and the people you avoid
+               ("Trading", "minimum worth of item to offer"), ("Trading", "maximum worth of item to offer"),
                ("Auto-accept", "auto accept trades"), ("Auto-accept", "accept upgrade min"),
                ("Auto-accept", "accept upgrade max"), ("Auto-accept", "accept downgrade min"),
                ("Auto-accept", "accept downgrade max"), ("Auto-accept", "max accepts per day"),

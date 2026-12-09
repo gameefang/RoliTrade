@@ -4,6 +4,7 @@ import hmac
 import struct
 import threading
 import time
+from email.utils import parsedate_to_datetime
 
 PROMPT_TIMEOUT_SECONDS = 600
 EDGE_SECONDS = 5  # a PC clock a few seconds off Roblox's still lands in the same 30-second step away from its edges
@@ -21,10 +22,26 @@ def normalize_secret(secret):
     return s
 
 
+_skew = 0.0  # seconds Roblox's clock is ahead of this PC's; codes are made on Roblox's time, not the PC's
+
+
+def saw_server_date(header):
+    """Note Roblox's clock from a response's Date header, so a PC clock that is minutes off still makes valid codes."""
+    global _skew
+    try:
+        _skew = parsedate_to_datetime(header).timestamp() - time.time()
+    except (TypeError, ValueError):
+        pass
+
+
+def now():
+    return time.time() + _skew
+
+
 def totp(secret, at=None):
     """The current 6-digit authenticator code (RFC 6238: SHA-1, 30-second steps)."""
     key = base64.b32decode(secret + "=" * (-len(secret) % 8))
-    counter = int((time.time() if at is None else at) // 30)
+    counter = int((now() if at is None else at) // 30)
     digest = hmac.new(key, struct.pack(">Q", counter), "sha1").digest()
     offset = digest[-1] & 0x0F
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
@@ -41,12 +58,12 @@ class AuthenticatorCodes:
 
     def code(self, name, secret):
         with self._lock:
-            now = time.time()
-            step, last = int(now // 30), self._last_step.get(name, -1)
-            if step <= last or now % 30 > 30 - EDGE_SECONDS:
+            t = now()
+            step, last = int(t // 30), self._last_step.get(name, -1)
+            if step <= last or t % 30 > 30 - EDGE_SECONDS:
                 step = max(step, last) + 1
-            at = max(now, step * 30 + EDGE_SECONDS)
-            time.sleep(at - now)
+            at = max(t, step * 30 + EDGE_SECONDS)
+            time.sleep(at - t)
             self._last_step[name] = step
             return totp(secret, at)
 
