@@ -33,7 +33,7 @@ else:
     ROOT = os.path.dirname(SOURCE)
     DEFAULTS_PATH = os.path.join(SOURCE, "config_defaults.cfg")
     SERVER_CA_PATH = os.path.join(SOURCE, "server_ca.crt")
-VERSION = "1.3.5"  # compared with the newest GitHub release's tag (see releases.py)
+VERSION = "1.3.6"  # compared with the newest GitHub release's tag (see releases.py)
 CONFIG_PATH = os.path.join(ROOT, "config.cfg")
 DATA_DIR = os.path.join(ROOT, "data")
 
@@ -88,6 +88,11 @@ HELP = {
     ("What to ask for", "include unvalued request items"): "Allow asking for RAP-only (unvalued) items.",
     ("What to ask for", "include valued request items"): "Allow asking for valued items.",
     ("What to ask for", "max value above rap pct"): "Skip asking for valued items whose Rolimons value is more than this % above their RAP.",
+    ("What to ask for", "max value above rap"): "Skip asking for valued items whose RAP is more than this many Robux below their Rolimons value (2000 = an item valued 50,000 needs a RAP of at least 48,000). Works alongside the % above: an item must pass both. Items you gave a custom value are never skipped for this. Blank or 0 = off.",
+    ("Rising items", "hold rising items"): "Never offer an item of yours that looks set to rise in value (see the two numbers below): it's worth more than the bot would count it for. Covers sent trades, counters and auto-accept. Items on your 'trade away first' or focus lists are still offered. RAP-only items, items Rolimons marks projected and items you gave a custom value are never held.",
+    ("Rising items", "ask for rising items first"): "In downgrades, when a trader has an item that looks set to rise, the bot looks first for a trade asking for it, and only then for any other trade. It never loosens your other rules: the trade still has to fit your bands and every What to ask for filter.",
+    ("Rising items", "rising max rap below value"): "An item whose RAP is above its value always counts as rising, unless Rolimons marks it projected. One with RAP at or under its value counts when its RAP is at most this many Robux below (500 = RAP 9,500 or more on an item valued 10,000) and its recent sales pass the test below. 0 or blank = only RAP at or above value.",
+    ("Rising items", "rising min positive sales pct"): "For an item with RAP at or under its value: at least this % of its recent sales (its last 5 days with sales, within 30 days) must be positive: they pushed its RAP up (sold for more than its RAP at the time) or went for more than its value. 80 is the tested default: of items like that, about 3 in 4 settled 5% or more above their old level a month later; at 50 (a bare majority) nearly half as many items again are held and more of them fall back.",
     ("What to ask for", "maximum valued items in universe"): "Traders are found by reading who owns the items you may ask for. This many valued items (the most valuable that could fit a trade with your offers) have their owners read.",
     ("What to ask for", "maximum unvalued items in universe"): "Same for RAP-only items: this many (the highest RAP that could fit) have their owners read.",
     ("Item & trader minimums", "minimum value of item"): "Valued items you ask for must be worth at least this.",
@@ -104,6 +109,7 @@ HELP = {
     ("Discord alerts", "ping everyone on good inbounds"): "Good-inbound alerts also ping @everyone in the channel, so you notice the best ones fast.",
     ("Discord alerts", "notify value changes"): "Alert when one of your items changes Rolimons value or becomes (or stops being) projected. Checked every 10 minutes while the bot runs.",
     ("Discord alerts", "notify completed trades"): "Alert when a trade completes (someone accepted, or you accepted theirs).",
+    ("Discord presence", "show rich presence"): "Rich Presence: while RoliTrade is open, your Discord profile shows that you're using it, what the bot is doing in a few words (looking for traders, sending trades, checking inbounds or idle) and how many trades it sent in the last 24 hours. Never your Roblox account, your items or values, or who you trade with. Needs the Discord app running on this PC. Off = nothing is shown.",
     ("Good inbound bands", "notifier upgrade min"): "An inbound upgrade (you give more items than you get) counts as good from this gain %.",
     ("Good inbound bands", "notifier upgrade max"): "Upper end of that range. Blank = no upper limit.",
     ("Good inbound bands", "notifier downgrade min"): "An inbound downgrade (you give fewer items than you get) counts as good from this gain %.",
@@ -226,6 +232,11 @@ LABELS = {
     ("What to ask for", "include unvalued request items"): "Ask for RAP-only items",
     ("What to ask for", "include valued request items"): "Ask for valued items",
     ("What to ask for", "max value above rap pct"): "Max value above RAP %",
+    ("What to ask for", "max value above rap"): "Max RAP below value",
+    ("Rising items", "hold rising items"): "Don't offer my rising items",
+    ("Rising items", "ask for rising items first"): "Ask for rising items first in downgrades",
+    ("Rising items", "rising max rap below value"): "Rising: RAP at most this far below value",
+    ("Rising items", "rising min positive sales pct"): "Rising: min % of recent sales positive",
     ("What to ask for", "maximum valued items in universe"): "Valued items to find owners of",
     ("What to ask for", "maximum unvalued items in universe"): "RAP-only items to find owners of",
     ("What to ask for", "minimum daily sales of request item"): "Min sales per day",
@@ -294,6 +305,7 @@ LABELS = {
     ("Trade ads", "ad request item ids"): "Items to ask for",
     ("Trade ads", "ad request tags"): "Tags to ask for",
     ("Privacy", "private mode"): "Private mode (don't use the RoliTrade server)",
+    ("Discord presence", "show rich presence"): "Show RoliTrade on my Discord profile",
 }
 
 _T, _AC, _IT, _WA, _IM, _WT, _DA, _GB, _PI, _OC, _VA = (
@@ -344,7 +356,11 @@ LAYOUT = [
                                        (_WA, "small item share pct")]),
         ("Projected items", [(_PI, "minimum best price to rap ratio"), (_PI, "minimum recent sale ratio"),
                                    (_PI, "small item min best price to rap ratio"), (_PI, "maximum recent price rise pct")]),
-        ("Value checks", [(_WA, "max value above rap pct"), (_WA, "minimum valued portion in request")]),
+        ("Value checks", [(_WA, "max value above rap pct"), (_WA, "max value above rap"),
+                          (_WA, "minimum valued portion in request")]),
+        ("Rising items", [("Rising items", "hold rising items"), ("Rising items", "ask for rising items first"),
+                          ("Rising items", "rising max rap below value"),
+                          ("Rising items", "rising min positive sales pct")]),
         ("Trader search", [(_WA, "maximum valued items in universe"), (_WA, "maximum unvalued items in universe")]),
     ]),
     ("traders", "Who to trade with", "Which traders the bot sends trades to, and how long it waits before checking "
@@ -376,10 +392,12 @@ LAYOUT = [
         ("What the ad says", [AD_BUILDER]),
     ]),
     ("discord", "Discord", "Alerts posted to a Discord channel through a webhook (Channel settings → Integrations → "
-     "Webhooks → New webhook → Copy URL). Leave the URL blank for no alerts.", [
+     "Webhooks → New webhook → Copy URL). Leave the URL blank for no alerts. Rich Presence is separate: it shows "
+     "on your own Discord profile and needs no webhook.", [
         ("Webhook", [(_DA, "webhook url")]),
         ("What to alert on", [(_DA, "notify good inbound"), (_DA, "ping everyone on good inbounds"),
                               (_DA, "notify completed trades"), (_DA, "notify value changes")]),
+        ("Rich Presence", [("Discord presence", "show rich presence")]),
     ]),
     ("privacy", "Privacy", "What RoliTrade shares with its own server. By default the server gets this PC's id (a "
      "one-way hash of its Windows machine id) and address, your settings and custom values and your completed trades "
@@ -610,7 +628,7 @@ def _write_config(parser):
 
 # Settings that belong to you, not to a trading setup: left out of exported and backed-up settings, and kept as
 # they are when settings are imported or restored.
-PERSONAL = {("Discord alerts", "webhook url"), ("Privacy", "private mode")}
+PERSONAL = {("Discord alerts", "webhook url"), ("Discord presence", "show rich presence"), ("Privacy", "private mode")}
 # Settings an imported file (someone else's) never changes: each could give items or Robux away without you
 # looking (or is a list about your own items), so you set them yourself. Restoring your own cloud backup does change them.
 IMPORT_KEEP = {("What to ask for", "nft"), ("Trading", "items to trade away first"),
@@ -664,7 +682,7 @@ def import_text(text, keep=(), check=None):
 
 
 def reset_to_defaults():
-    """Every setting back to its default, except the PERSONAL ones (your webhook and private mode stay)."""
+    """Every setting back to its default, except the PERSONAL ones (your webhook, Rich Presence choice and private mode stay)."""
     st = Settings()
     out = _new_parser()
     out.read_string(defaults_text())

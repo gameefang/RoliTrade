@@ -157,6 +157,7 @@ class Rules:
         self.include_unvalued = st.bool(FI, "include unvalued request items")
         self.include_valued = st.bool(FI, "include valued request items")
         self.max_value_above_rap_pct = st.opt_float(FI, "max value above rap pct")
+        self.max_value_above_rap = st.opt_float(FI, "max value above rap") or 0  # Robux; blank or 0 = off
         self.max_valued_universe = st.int(FI, "maximum valued items in universe")
         self.max_unvalued_universe = st.int(FI, "maximum unvalued items in universe")
 
@@ -173,6 +174,13 @@ class Rules:
         self.max_held_days = st.opt_float(FU, "skip owners holding items for days")
         self.decline_missing = st.bool("Missing items", "decline inbounds missing items")
 
+        RI = "Rising items"  # what counts as rising: could_rise() here, then its sales (sales.py)
+        self.hold_rising = st.bool(RI, "hold rising items")
+        self.ask_rising = st.bool(RI, "ask for rising items first")
+        self.rising_gap = st.opt_float(RI, "rising max rap below value") or 0
+        self.rising_share = st.float(RI, "rising min positive sales pct") / 100
+        if not 0 < self.rising_share <= 1:
+            raise ValueError(f"[{RI}] rising min positive sales pct must be above 0 and at most 100")
 
         AA = "Auto-accept"
         self.auto_accept = st.bool(AA, "auto accept trades")
@@ -344,6 +352,14 @@ class Rules:
         """Whether your 'never offer items worth less/more than' limits keep this item of yours out of trades."""
         return not self.offer_worth_min <= item.worth <= self.offer_worth_max
 
+    def could_rise(self, item):
+        """Whether Rolimons' numbers allow this item to be rising: valued, not projected (its RAP above value is
+        the projection, not a raise on the way), RAP above or near its value. With RAP above value it is; at or
+        under it, its recent sales decide (sales.SalesChecker.rising). Never an item with a custom value: that
+        value is your own call, so sales above it say nothing about Rolimons raising it (and an item you priced
+        low to move would otherwise be the one kept)."""
+        return item.valued and not item.custom and not item.projected and item.rap >= item.value - self.rising_gap
+
     def declines(self, kind, gain):
         """Whether Auto-decline turns down an inbound of this kind and gain %: below your decline line, and
         below where a good inbound of that kind starts (so a line set too high never declines a good one)."""
@@ -395,6 +411,8 @@ class Rules:
             if (not item.custom and self.max_value_above_rap_pct is not None
                     and item.value > item.rap * (1 + self.max_value_above_rap_pct / 100)):
                 return f"value more than {self.max_value_above_rap_pct:g}% above RAP"
+            if not item.custom and self.max_value_above_rap and item.value - item.rap > self.max_value_above_rap:
+                return f"RAP more than {self.max_value_above_rap:g} below value"
         else:
             if not self.include_unvalued:
                 return "unvalued items excluded"
@@ -541,19 +559,21 @@ def evaluate(give_pairs, get_pairs):
     return kind, (get.worth - give.worth) / give.worth * 100
 
 
-def pick_trade(rules, offers, their_pairs, requested, target=None, kinds=None):
+def pick_trade(rules, offers, their_pairs, requested, target=None, kinds=None, want=None):
     """A trade asking for some of their_pairs, or None if none fits. Its gain lands as close as
     possible to `target` inside its band (0 = band min, 1 = band max); random when None, so the
     asks spread across the band instead of always demanding the most.
     requested: Counter of asset ids already asked for this run (for 'max same request item per run').
-    kinds: the trade kinds to consider (default: every kind the trade mode allows)."""
+    kinds: the trade kinds to consider (default: every kind the trade mode allows).
+    want: asset ids; when given, only a trade asking for at least one of them will do."""
     target = random.random() if target is None else target
     kinds = rules.kinds if kinds is None else kinds
     # items worth more than any get side could be never fit, so they mustn't take up the top slots
     top_hi = max(rules.widest(k)[1] for k in kinds)
     cap = max((w[-1] for _, w in offers.values() if w), default=0) * (1 + top_hi / 100)
-    their_pairs = sorted((p for p in their_pairs if p[1].worth <= cap),  # same worth: the higher RAP first
-                         key=lambda p: (p[1].worth, p[1].rap), reverse=True)[:MAX_REQUEST_ITEMS]
+    want = want or ()
+    their_pairs = sorted((p for p in their_pairs if p[1].worth <= cap),  # wanted ones are never cut; same worth: the higher RAP first
+                         key=lambda p: (p[1].asset_id in want, p[1].worth, p[1].rap), reverse=True)[:MAX_REQUEST_ITEMS]
     deadline = time.monotonic() + USER_TIME_LIMIT
     best, best_miss = None, math.inf
     for g in rules.get_sizes:
@@ -561,6 +581,8 @@ def pick_trade(rules, offers, their_pairs, requested, target=None, kinds=None):
             if time.monotonic() > deadline or best_miss < 0.02:
                 return best
             get = Side.of(combo)
+            if want and not any(a in want for a in get.asset_ids):
+                continue
             if get.valued_worth < rules.min_valued_portion * get.worth:
                 continue
             if rules.max_same_request > 0 and any(
@@ -579,8 +601,8 @@ def pick_trade(rules, offers, their_pairs, requested, target=None, kinds=None):
                         j = bisect.bisect_right(worths, get.worth / (1 + lo / 100))
                         if j - i > MAX_PER_BAND:
                             # too many to check: centre the window on the give worth that hits the target gain
-                            want = get.worth / (1 + (lo + target * (hi - lo)) / 100)
-                            k = bisect.bisect_left(worths, want, i, j)
+                            aim = get.worth / (1 + (lo + target * (hi - lo)) / 100)
+                            k = bisect.bisect_left(worths, aim, i, j)
                             i = max(i, min(k - MAX_PER_BAND // 2, j - MAX_PER_BAND))
                             j = i + MAX_PER_BAND
                         for give in sides[i:j]:

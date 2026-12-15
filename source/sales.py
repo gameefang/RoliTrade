@@ -9,6 +9,9 @@
 - slow seller: fewer sales per day than your minimum. Not asked for.
 - slower than your item: with 'match daily sales to your items' on, an item that sells less often
   than the slowest item you give in that trade. Not asked for (checked in bot._pick_clean).
+- rising: a valued item whose RAP is at or near its value while most of its recent sales went for more
+  than its value, so its value is likely to be raised. Yours are kept ('hold rising items'), and in
+  downgrades theirs are asked for first ('ask for rising items first').
 
 A small part of a trade (bot._pick_clean decides) is judged leniently: neither sales-rate check applies,
 and its cheapest listing is held to 'small item min best price to rap ratio' instead of the usual ratio.
@@ -34,6 +37,7 @@ SPIKE_RATIO = 1.5            # ... and is irregular at this many times the other
 SPIKE_MAX_VOLUME = 2         # ... on a day with this few sales (real demand moves on many sales)
 SPIKE_BASELINE = 10          # the other recent sale days compared against
 SURGE_DAYS = 2               # a RAP-only item's price over these days, against the sale days before them
+RISING_DAYS = 30             # sales older than this say nothing about an item rising now
 
 
 @dataclass
@@ -127,6 +131,32 @@ class SalesChecker:
                     v.inflated = (f"possibly inflated: sold for {p:,} on {time.strftime('%b %d', time.gmtime(ts))}, "
                                   f"its other recent sales ~{usual:,.0f} (RAP {item.rap:,})")
         return v
+
+    def rising(self, client, item, rules):
+        """Why this item looks set to rise in value, or None (also when its sales can't be read). RAP above
+        value is enough by itself. Otherwise its sales are looked up if needed, but only for an item Rolimons'
+        numbers allow (rules.could_rise), so most cost nothing.
+        A sale is positive when it went for more than the RAP before it (it pushed RAP up, as a price on the
+        climb does) or for more than the item's value. Roblox gives a day's sales at that day's average price,
+        so a day's sales are judged together, against the RAP going into that day."""
+        if not rules.could_rise(item):
+            return None
+        if item.rap > item.value:
+            return f"RAP {item.rap:,} is above its value {item.value:,}"
+        data = self._sales(client, item.asset_id)
+        if data is None:
+            return None
+        rap, before = None, {}
+        for ts, p, n in reversed(data[1]):  # oldest first: every sale moves RAP a tenth of the way to its price
+            before[ts] = rap = p if rap is None else rap
+            rap = p + (rap - p) * 0.9 ** max(1, n)
+        now = time.time()
+        recent = [(p, max(1, n), before[ts]) for ts, p, n in data[1][:RECENT_SALE_DAYS] if now - ts <= RISING_DAYS * DAY]
+        sold, positive = sum(n for _, n, _ in recent), sum(n for p, n, was in recent if p > was or p > item.value)
+        if len(recent) < MIN_RECENT or positive < rules.rising_share * sold:
+            return None
+        return (f"RAP {item.rap:,} against value {item.value:,}, and {positive} of its last {sold} sales pushed its RAP up "
+                f"or went for more than its value")
 
     def market(self, client, item):
         """An item's recent market, looking its sales up if needed: {"recent": median price of its last few sale

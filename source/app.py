@@ -3,6 +3,7 @@
 The web UI listens on 127.0.0.1 only. Every POST must carry this process's random token, and
 requests must name localhost as their Host, so other websites open in your browser can't drive it.
 """
+import collections
 import html
 import itertools
 import json
@@ -25,6 +26,7 @@ import cloud
 import cloudsync
 import config
 import engine
+import presence
 import releases
 import tour
 import twostep
@@ -35,7 +37,7 @@ from roblox_api import RobloxClient, RobloxError, thumbnails
 
 PORT = 8765
 TOKEN = secrets.token_urlsafe(24)
-ui_state = None  # data/ui_state.json: {tour_done, release_seen}, set up in main
+ui_state = None  # data/ui_state.json: {tour_done, release_seen, presence_asked}, set up in main
 in_browser = False  # the UI is in a browser tab (no window of its own), so the page needs its own Quit button
 THUMB_RETRY_SECONDS = 600
 bot = None
@@ -141,7 +143,7 @@ details.other summary{cursor:pointer;color:var(--fg2);font-weight:600;list-style
 .gain{margin-left:auto;font-weight:700;font-size:13.5px;padding:5px 12px;border-radius:999px;font-variant-numeric:tabular-nums}
 .gain.up{color:var(--pos);background:var(--pos-soft)}.gain.down{color:var(--neg);background:var(--neg-soft)}.gain.na{color:var(--muted);background:var(--panel)}
 .tag{font-size:12.5px;font-weight:700;padding:5px 11px;border-radius:999px;color:var(--c);background:color-mix(in srgb,var(--c) 15%,transparent)}
-.tag.sent{--c:var(--t-sent)}.tag.counter{--c:var(--t-counter)}.tag.good_inbound{--c:var(--t-good)}.tag.completed,.tag.auto_accept{--c:var(--t-done)}.tag.cancelled,.tag.declined{--c:var(--muted)}
+.tag.sent,.tag.sandbox{--c:var(--t-sent)}.tag.counter{--c:var(--t-counter)}.tag.good_inbound{--c:var(--t-good)}.tag.completed,.tag.auto_accept{--c:var(--t-done)}.tag.cancelled,.tag.declined{--c:var(--muted)}
 .trade-body{display:grid;grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr);gap:10px;padding:4px 16px 15px;align-items:start}
 .note{margin:0 16px 14px;padding:9px 13px;border-radius:12px;font-size:13.5px;color:var(--warn);background:color-mix(in srgb,var(--warn) 11%,transparent)}
 .arrow{align-self:center;justify-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--panel);border:1px solid var(--line);color:var(--accent);font-size:16px}
@@ -150,7 +152,9 @@ details.other summary{cursor:pointer;color:var(--fg2);font-weight:600;list-style
 .item{display:flex;align-items:center;gap:9px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:5px 12px 5px 5px;max-width:100%}
 .item img,.item .ph{width:38px;height:38px;border-radius:10px;flex:none;background:var(--panel2)}
 .item .in{min-width:0}.item .n{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
-.item .v{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.item .v{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.cur{width:14px;height:14px;vertical-align:-2.5px;margin-right:3px}.head button{white-space:nowrap}
+.item .v span+span,.side-lbl span{margin-left:9px}
 /* stats */
 .ranges{display:inline-flex;gap:4px;padding:5px;background:var(--panel2);border:1px solid var(--line);border-radius:999px;margin-bottom:20px}
 .ranges a{padding:8px 18px;border-radius:999px;font-weight:600;font-size:14px;color:var(--fg2)}.ranges a:hover{text-decoration:none;color:var(--fg)}
@@ -257,6 +261,7 @@ ICONS = {
     "/": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
     "/settings": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
     "/stats": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+    "/sandbox": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3M7.5 14h9"/></svg>',
     "/accounts": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>',
 }
 LOGO = ('<svg width="24" height="24" viewBox="12 11 40 42" aria-hidden="true"><g fill="none" stroke="currentColor" '
@@ -269,7 +274,7 @@ FAVICON = ("data:image/svg+xml," + quote('<svg xmlns="http://www.w3.org/2000/svg
            'stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 48V16h12a9 9 0 0 1 0 18H21"/>'
            '<path d="M30 34l10 10"/></g><path d="M47 51l-10.7-1.4 9.3-9.3z" fill="#04140e"/></svg>'))
 
-TYPE_LABEL = {"sent": "Sent", "counter": "Countered", "good_inbound": "Good inbound", "completed": "Accepted",
+TYPE_LABEL = {"sent": "Sent", "sandbox": "Would send", "counter": "Countered", "good_inbound": "Good inbound", "completed": "Accepted",
               "cancelled": "Cancelled", "auto_accept": "Auto-accepted", "declined": "Declined"}
 def e(x):
     return html.escape(str(x), quote=True)
@@ -278,9 +283,9 @@ def e(x):
 def page(title, active, body, msg=""):
     nav = "".join(f'<a href="{href}" class="{"on" if href == active else ""}">{ICONS[href]}{name}</a>'
                   for href, name in (("/", "Dashboard"), ("/stats", "Stats"), ("/settings", "Settings"),
-                                     ("/accounts", "Accounts")))
+                                     ("/sandbox", "Sandbox"), ("/accounts", "Accounts")))
     running = bot.running
-    pill = ('<span class="pill live"><span class="dot"></span>Running</span>' if running
+    pill = (f'<span class="pill live"><span class="dot"></span>{"Sandbox run" if bot.sandbox else "Running"}</span>' if running
             else '<span class="pill off"><span class="dot"></span>Stopped</span>')
     back = {"back": active or "/"}
     control = (post_form("/bot/stop", "Stop bot", "danger", back) if running
@@ -295,7 +300,25 @@ def page(title, active, body, msg=""):
             f'<header class="topbar"><div class="brand"><div class="logo">{LOGO}</div>RoliTrade'
             f'<span class="ver">v{config.VERSION}</span></div><nav class="tabs-main">{nav}</nav>'
             f'<div class="run">{pill}{control}{quit_button}<button class="ghost helpbtn" id="tour-help" title="Show me around">?</button></div></header>'
-            f'<main>{flash}{body}</main>{tour.html(TOKEN, ui_state.data)}{release_popup()}</body></html>')
+            f'<main>{flash}{body}</main>{tour.html(TOKEN, ui_state.data)}{presence_popup(active or "/") or release_popup()}</body></html>')
+
+
+def presence_popup(back):
+    """Asks once whether to show RoliTrade on your Discord profile (it's off until you say yes). Comes up after the
+    first-run tour, and for people updating from a RoliTrade that didn't have it; there's no way past it but an answer."""
+    if (not presence.CLIENT_ID or ui_state.data.get("presence_asked") or not ui_state.data.get("tour_done")
+            or config.Settings().broken):  # answering saves the settings, which would replace an unreadable file
+        return ""
+    return f"""<div class="relpop" role="dialog" aria-modal="true" aria-labelledby="prespop-h"><div class="panel">
+<h3 id="prespop-h" style="margin-top:0">Enable Discord Rich Presence?</h3>
+<p style="margin:0">While RoliTrade is open, your Discord profile shows that you're using it, what the bot is doing in a
+few words (looking for traders, sending trades, checking inbounds or idle) and how many trades it sent in the last 24
+hours.</p>
+<p class="muted" style="margin:10px 0 0">Never your Roblox account, your items or values, or who you trade with. It needs
+the Discord app running on this PC, and you can change your mind any time under Settings → Discord.</p>
+<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
+{post_form("/presence/choice", "Disable", "ghost", {"back": back, "on": "0"})}
+{post_form("/presence/choice", "Enable", "", {"back": back, "on": "1"})}</div></div></div>"""
 
 
 def release_popup():
@@ -472,10 +495,26 @@ def accounts_html():
     return "".join(out)
 
 
+# The marks trade cards put before a number, as trading extensions do: Rolimons' logo for value (traced from
+# the logo picture, so it stays sharp at this size on any background) and a Robux hexagon, drawn here, for RAP.
+ROLI = ('<svg class="cur" viewBox="0 0 386 518" aria-hidden="true">'
+        '<path d="M0 0L386 183 110 315 285 516 0 380V250l138-66-89-43-49 24z" fill="#0084dd"/></svg>')
+ROBUX = ('<svg class="cur" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.3l8.4 4.85v9.7L12 21.7l-8.4-4.85v-9.7z" '
+         'fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>'
+         '<rect x="9.3" y="9.3" width="5.4" height="5.4" rx=".8" fill="currentColor"/></svg>')
+
+
+def _amounts(value, rap):
+    """Value and RAP side by side, each behind its mark. Whichever isn't known is left out (a RAP-only item
+    shows its RAP alone); '' when neither is."""
+    return ((f'<span title="Rolimons value">{ROLI}{value:,}</span>' if value is not None else "")
+            + (f'<span title="RAP">{ROBUX}{rap:,}</span>' if rap is not None else ""))
+
+
 def _item(x, th):
     img = th.get(("asset", x["asset_id"]))
     pic = f'<img src="{e(img)}" alt="" loading="lazy">' if img else '<div class="ph"></div>'
-    val = f'{x["worth"]:,}' if x.get("worth") is not None else "no value"
+    val = _amounts(x.get("value"), x.get("rap")) or "no value"
     return (f'<div class="item" title="{e(x["name"])}">{pic}<div class="in"><div class="n">{e(x["name"])}</div>'
             f'<div class="v">{val}</div></div></div>')
 
@@ -511,7 +550,10 @@ def _activity_items(recs):
         def side(label, items, worth, robux):
             rb = f" + R$ {robux:,}" if robux else ""
             chips = "".join(_item(x, th) for x in items) or '<span class="muted">nothing</span>'
-            return f'<div><div class="side-lbl">{label} <b>{worth:,}</b>{rb}</div><div class="items">{chips}</div></div>'
+            # the total the bot trades on (value, or RAP for an item with none), then the side's plain RAP
+            totals = (f'<b title="Total value (RAP for items with no value)">{ROLI}{worth:,}</b>'
+                      f'<span title="Total RAP">{ROBUX}{sum(x.get("rap") or 0 for x in items):,}</span>')
+            return f'<div><div class="side-lbl">{label} {totals}{rb}</div><div class="items">{chips}</div></div>'
 
         out.append(
             f'<div class="trade"><div class="trade-head"><span class="tag {e(r["type"])}">{TYPE_LABEL.get(r["type"], r["type"])}</span>'
@@ -565,6 +607,70 @@ def dashboard(msg=""):
 <div class="panel"><h2>Activity</h2><div class="feed" id="activity">{activity_html()}</div></div>
 <script>document.body.dataset.running={json.dumps(str(bot.running).lower())};{DASH_JS}</script>"""
     return page("Dashboard", "/", body, msg)
+
+
+# ---------------------------------------------------------------- sandbox
+
+SANDBOX_JS = """
+const live=document.getElementById('sandbox-live'),wasRunning=document.body.dataset.running;
+async function poll(){try{const d=await (await fetch('/api/sandbox')).json();
+ if(String(d.running)!==wasRunning){location.reload();return;}
+ if(live.dataset.h!==d.html){live.innerHTML=d.html;live.dataset.h=d.html;}}catch(_){}setTimeout(poll,3000);}
+poll();
+"""
+
+
+def sandbox_html():
+    """The Sandbox page's live part: what the run is doing, its totals, and every trade it would have sent."""
+    recs = list(reversed(bot.sandbox_trades))
+    on = bot.running and bot.sandbox
+    doing = ""
+    if on:
+        doing = '<div class="panel" style="margin-bottom:18px"><h2>Searching now</h2>' + "".join(
+            f'<div class="acct"><div style="flex:1;min-width:0"><div class="nm">{e(name)}</div>'
+            f'<div class="st">{e(st.get("trading", "starting"))}</div></div></div>'
+            for name, st in bot.status.items() if name in {a["name"] for a in accounts.load() if a["enabled"]}) + '</div>'
+    if not recs:
+        return doing + ('<div class="panel"><div class="empty">' + (
+            "Nothing found yet. Trades show up here as the run finds them." if on else
+            "No sandbox run yet. Start one to see the trades your settings would send.") + '</div></div>')
+    n = len(recs)
+    kinds = collections.Counter(r["kind"] for r in recs)
+    tiles = (tile("Would send", f"{n:,}", "trades found this run", "var(--t-sent)")
+             + tile("Upgrades / downgrades", f'{kinds["upgrade"]:,} / {kinds["downgrade"]:,}', "by trade type", "var(--t-counter)")
+             + tile("Average gain", f'{sum(r["gain_pct"] for r in recs) / n:+.1f}%', "across those trades", "var(--t-done)"))
+
+    def most(side):
+        top = collections.Counter(x["name"] for r in recs for x in r[side]).most_common(5)
+        return ", ".join(f"{e(name)} ×{k}" for name, k in top)
+
+    return (f'{doing}<div class="tiles" style="grid-template-columns:repeat(3,minmax(0,1fr))">{tiles}</div>'
+            f'<div class="panel" style="margin-bottom:18px"><h2>Items it leaned on</h2>'
+            f'<p class="muted" style="margin:0 0 6px"><b>Asked for most:</b> {most("get")}</p>'
+            f'<p class="muted" style="margin:0"><b>Offered most:</b> {most("give")}</p></div>'
+            f'<div class="panel"><h2>Trades it would have sent <small>newest first</small></h2>'
+            f'<div class="feed">{_activity_items(recs)}</div></div>')
+
+
+def sandbox_page(msg=""):
+    if bot.running and bot.sandbox:
+        control = post_form("/bot/stop", "Stop sandbox run", "danger", {"back": "/sandbox"})
+    elif bot.running:
+        control = '<span class="muted">The bot is trading for real right now. Stop it to start a sandbox run.</span>'
+    else:
+        control = post_form("/bot/start", "Start sandbox run", "", {"back": "/sandbox", "mode": "sandbox"})
+    body = f"""
+<div class="head"><div><h1>Sandbox</h1><p class="sub">A test run with your real settings and accounts. The bot searches for
+trades exactly as it would for real, but sends nothing, so you can see what a setting does before it costs you a trade.</p></div>
+{control}</div>
+<div class="panel" style="margin-bottom:18px"><p class="muted" style="margin:0">During a sandbox run nothing is sent, countered,
+accepted, declined or cancelled and no trade ads go up; your inbounds aren't watched until you start the bot normally. The
+run uses none of your daily cap, adds nothing to your history or stats, and the traders it finds aren't marked as checked,
+so a real run can still trade with them. It skips the wait between sends and stops by itself at 'max trades per run'.
+Results are kept until the next sandbox run or until RoliTrade closes.</p></div>
+<div id="sandbox-live">{sandbox_html()}</div>
+<script>document.body.dataset.running={json.dumps(str(bot.running).lower())};{SANDBOX_JS}</script>"""
+    return page("Sandbox", "/sandbox", body, msg)
 
 
 # ---------------------------------------------------------------- stats
@@ -1328,12 +1434,22 @@ def post_action(path, form):
     one = lambda k: form.get(k, [""])[0]
     back = one("back") or "/"
     if path == "/bot/start":
-        return back, bot.start("inbound" if one("mode") == "inbound" else "trade")
+        return back, bot.start(one("mode") if one("mode") in ("inbound", "sandbox") else "trade")
     if path == "/bot/stop":
         return back, bot.stop()
     if path == "/quit":
         threading.Thread(target=_quit, daemon=True).start()
         return "/", "RoliTrade is shutting down. You can close this tab."
+    if path == "/presence/choice":  # the answer to presence_popup
+        if config.Settings().broken:
+            return "/settings", ""
+        on = one("on") == "1"
+        with ui_state.lock:  # recorded first: if the settings can't be saved, the popup mustn't come back over every page
+            ui_state.data["presence_asked"] = True
+        ui_state.save()
+        config.save_values({presence.KEY: str(on)})
+        return back, (f"Discord Rich Presence is {'on: it shows on your profile within 15 seconds' if on else 'off'}. "
+                      f"You can change it under Settings → Discord.")
     if path == "/open/data":
         os.startfile(config.ROOT)  # the folder with config.cfg, data/ and logs/
         return "/", ""
@@ -1347,8 +1463,8 @@ def post_action(path, form):
         return "/settings", save_settings(form)
     if path == "/settings/reset":
         config.reset_to_defaults()
-        return "/settings", ("Settings reset to defaults (old file saved as config.cfg.bak). Your Discord webhook "
-                             "and private mode were kept.")
+        return "/settings", ("Settings reset to defaults (old file saved as config.cfg.bak). Your Discord webhook, "
+                             "Rich Presence choice and private mode were kept.")
     if path == "/settings/export":
         return "/settings", export_settings()
     if path == "/settings/import":
@@ -1402,7 +1518,8 @@ def post_action(path, form):
     return None, None
 
 
-PAGES = {"/": dashboard, "/stats": stats_page, "/settings": settings_page, "/accounts": accounts_page}
+PAGES = {"/": dashboard, "/stats": stats_page, "/settings": settings_page, "/sandbox": sandbox_page,
+         "/accounts": accounts_page}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1452,6 +1569,8 @@ class Handler(BaseHTTPRequestHandler):
                      "prompts": prompts_html(), "tiles": tiles_html(), "accounts": accounts_html(),
                      "activity": activity_html(q.get("more", ["0"])[0] == "1")}
             return self._send(json.dumps(state), "application/json")
+        if url.path == "/api/sandbox":
+            return self._send(json.dumps({"running": bot.running, "html": sandbox_html()}), "application/json")
         if url.path == "/api/activity":
             return self._send(activity_html(q.get("more", ["0"])[0] == "1"))
         if url.path == "/api/login":
@@ -1593,6 +1712,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=cloudsync.sync_at_start, args=(bot.activity,), daemon=True).start()
     releases.start(log)
+    presence.start(bot, log)
     if not _open_window(url):
         in_browser = True
         log.info(f"RoliTrade UI at {url} (Ctrl+C to quit)")

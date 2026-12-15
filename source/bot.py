@@ -163,9 +163,13 @@ class Bot:
         self.stop_event = threading.Event()
         self.threads = []
         self.status = {}                                    # {account name: {"trading": str, "inbound": str}}
+        self.sandbox = False                                # the run on now (or the last one) is a sandbox run: see start()
+        self.sandbox_trades = []                            # what the latest sandbox run would have sent, as activity records; never saved
+        self._sandbox_seen = set()                          # user ids a sandbox run found a trade for, so it moves on to others
+        self.doing = {}                                     # {account name: "finding" | "sending" | None}: its trade loop, in a word (see _status)
         self._inbound_logged = {}                           # {account name: when the inbound watch was last logged}
         self._counter_retry_at = {}                         # {account name: when counters may be tried after a 429}
-        self._skip_logged = {}                              # {asset id: when "Not asking for" was last logged}
+        self._skip_logged = {}                              # {asset id: when "Not asking for" was last logged}, and {("hold", asset id): ...} for "Keeping"
         self._next_ad = {}                                  # {(account name, site): when its next trade ad may go up}
         self._no_fit = {}                                   # {user id: when checked and no trade fit}, this session
         self._radar = (0.0, set())                          # (when fetched, user ids who accepted any RoliTrade lately)
@@ -186,7 +190,11 @@ class Bot:
 
     def start(self, mode="trade"):
         """Start every enabled account. mode "trade" sends trades and handles inbounds;
-        "inbound" only handles inbounds (alerts, counters, the outbound canceller) and sends nothing new."""
+        "inbound" only handles inbounds (alerts, counters, the outbound canceller) and sends nothing new;
+        "sandbox" searches for trades exactly as "trade" does but sends none: each is kept in sandbox_trades for
+        the Sandbox page instead. A sandbox run touches nothing on Roblox (no sends, and no inbound handling, so no
+        counters, accepts, declines, cancels or trade ads), leaves your history and daily cap alone, and doesn't
+        mark the traders it found as checked, so a real run can still trade with them."""
         if self.running:
             return "Already running."
         accs = [a for a in accounts.load() if a["enabled"]]
@@ -199,20 +207,27 @@ class Bot:
         self.stop_event.clear()
         self._run = {}  # {account name: {"sent": trades sent this run, "requested": Counter of items asked for}}
         self._hunting = {}  # {account name: {"seen": trade ids already judged, "gap": seconds between polls}}, anti-double trade
+        self.sandbox, self._sandbox_seen = mode == "sandbox", set()
         own_ids = {str(a["user_id"]) for a in accounts.load()}
-        parts = [("inbound", self._inbound_loop)]
-        if mode == "trade":
+        parts = [] if self.sandbox else [("inbound", self._inbound_loop)]
+        if mode != "inbound":
             parts.insert(0, ("trading", self._trade_loop))
             for line in settings_summary(rules):
                 log.info(line)
         else:
             for a in accs:
                 self._status(a["name"], "Off: started in background-only mode.", "trading")
+        if self.sandbox:
+            self.sandbox_trades = []
+            log.info("Sandbox run: nothing is sent. The trades it would send are listed on the Sandbox page.")
+            for a in accs:
+                self._status(a["name"], "Off: a sandbox run handles no inbounds.", "inbound")
         self.threads = [threading.Thread(target=self._run_part, args=(a, part, loop, own_ids), daemon=True)
                         for a in accs for part, loop in parts]
         for t in self.threads:
             t.start()
-        what = "" if mode == "trade" else " in background-only mode (no new trades are sent)"
+        what = {"inbound": " in background-only mode (no new trades are sent)",
+                "sandbox": " in sandbox mode (nothing is sent)"}.get(mode, "")
         return f"Started {len(accs)} account(s){what}."
 
     def stop(self):
@@ -234,7 +249,10 @@ class Bot:
         return [s for s in sends if s["ts"] >= start]
 
     def kinds_this_window(self, account_id):
-        """Counter of upgrades and downgrades sent in the current daily-cap window."""
+        """Counter of upgrades and downgrades sent in the current daily-cap window (in a sandbox run: that it
+        would have sent, so the upgrade/downgrade balance plays out as it would for real)."""
+        if self.sandbox:
+            return Counter(s["kind"] for s in list(self.sandbox_trades) if s["account_id"] == account_id)
         return Counter(s["kind"] for s in self.sent_this_window(account_id))
 
     def recent_activity(self, n=40, since=None):
@@ -252,14 +270,18 @@ class Bot:
 
     # ---- running one part of one account ----
 
-    def _set(self, name, text, part="trading"):
+    def _set(self, name, text, part="trading", doing=None):
         """Update the dashboard status and log it."""
-        self._status(name, text, part)
+        self._status(name, text, part, doing)
         log.info(f"[{name}] {text}")
 
-    def _status(self, name, text, part="trading"):
-        """Update the dashboard status only (for frequent progress that would flood the log)."""
+    def _status(self, name, text, part="trading", doing=None):
+        """Update the dashboard status only (for frequent progress that would flood the log).
+        doing: "finding" (traders) or "sending" (trades) when that's what this trading status means, for the
+        Discord presence. Every other trading status (waiting, paused, stopped) clears it."""
         self.status.setdefault(name, {})[part] = text
+        if part == "trading":
+            self.doing[name] = doing
 
     def _run_part(self, acc, part, loop, own_ids):
         name = acc["name"]
@@ -320,12 +342,12 @@ class Bot:
             self._set(name, f"Stopped: setting problem: {e}", part)
         except Exception:
             log.exception(f"[{name}] {part} crashed")
-            self.status.setdefault(name, {})[part] = "Stopped: crashed (see log)."
+            self._status(name, "Stopped: crashed (see log).", part)
         finally:
             self.rolimons.save_cache()
             self.scanned.save()
             if self.stop_event.is_set():
-                self.status.setdefault(name, {})[part] = "Stopped."
+                self._status(name, "Stopped.", part)
 
     def _code_source(self, acc, part):
         """Answers Roblox 2-step checks for this account: from the saved authenticator secret, else by
@@ -364,6 +386,7 @@ class Bot:
         uid = client.user_id
         run = self._run.setdefault(name, {"sent": 0, "requested": Counter()})  # kept across network retries
         sent_run, requested = run["sent"], run["requested"]
+        sent = "found" if self.sandbox else "sent"  # a sandbox run's statuses never say a trade went out
         while not self.stop_event.is_set():
             rules = engine.Rules(Settings())  # re-read each cycle so saved settings apply
             if rules.anti_double:
@@ -371,21 +394,23 @@ class Bot:
                 self.stop_event.wait(HUNT_RECHECK_SECONDS)
                 continue
             if sent_run >= rules.max_per_run:
-                self._set(name, f"Sent {sent_run} trades, the 'max trades per run' limit. Inbounds are still watched.")
+                self._set(name, f"Sandbox run finished: found {sent_run} trades to send, the 'max trades per run' limit."
+                          if self.sandbox else
+                          f"Sent {sent_run} trades, the 'max trades per run' limit. Inbounds are still watched.")
                 return
-            if not self._under_daily_cap(name, uid, rules):
+            if not self.sandbox and not self._under_daily_cap(name, uid, rules):  # a sandbox run uses none of the cap
                 continue  # waited a while: settings are re-read, so a raised cap is noticed
             items = self.rolimons.items()
             if self._values_stale(name, "trading"):
                 continue
             offers, n_offer = self._offers(client, rules, items)
             if not offers:
-                self._set(name, "No tradable items to offer (all on hold, NFT, outside your 'never offer' value limits, or not on "
-                                "Rolimons). Retrying in 10 min.")
+                self._set(name, "No tradable items to offer (all on hold, NFT, outside your 'never offer' value limits, kept as "
+                                "rising, or not on Rolimons). Retrying in 10 min.")
                 self.stop_event.wait(600)
                 continue
             self._set(name, f"Offering from {n_offer} item(s); "
-                            f"{sum(len(v[0]) for v in offers.values())} offer combos. Finding traders...")
+                            f"{sum(len(v[0]) for v in offers.values())} offer combos. Finding traders...", doing="finding")
 
             # types known so far; each trader's items get looked up (and cached) before anything is asked for
             universe = [aid for aid, it in items.items() if rules.request_reject(it, self._type(aid)) is None]
@@ -414,8 +439,8 @@ class Bot:
                     stats["checked recently or blocked"] += 1
                     continue
                 # live progress goes to the dashboard only; the log gets the summary when the cycle ends
-                self._status(name, f"Searching: trader {i}/{total}, {sent_cycle} sent this cycle ({sent_run} this run). "
-                                   f"So far: {_summary(stats)}.")
+                self._status(name, f"Searching: trader {i}/{total}, {sent_cycle} {sent} this cycle ({sent_run} this run). "
+                                   f"So far: {_summary(stats)}.", doing="sending")
                 # a cycle can run a long time: keep values, your inventory and settings current
                 fresh = self.rolimons.items()  # Rolimons refreshes at most every 2 minutes
                 if fresh is not items or time.time() - built_at > INVENTORY_REFRESH_SECONDS:
@@ -438,27 +463,30 @@ class Bot:
                     continue
                 self._mark_scanned(their_id)
                 self.scanned.save()  # so a crash right after can't have them sent a second trade
-                stats["sent a trade"] += 1
+                stats[f"{sent} a trade"] += 1
                 sent_run += 1
                 run["sent"] = sent_run
                 sent_cycle += 1
                 for a in trade.get.asset_ids:
                     requested[a] += 1
+                if self.sandbox:
+                    continue  # no cap to reach, and no send to space out
                 if rules.daily_cap and len(self.sent_this_window(uid)) >= rules.daily_cap:
                     break
                 self.stop_event.wait(rules.send_delay)
-            # entries past their expiry are never looked at again: drop them so the file and memory don't grow for ever
-            cutoff, now = time.time() - rules.scanned_expiry_days * DAY, time.time()
-            with self.scanned.lock:
-                self.scanned.data = {u: ts for u, ts in self.scanned.data.items() if ts > cutoff}
-            # list() first: other accounts' threads add to this dict while it's being gone through
-            self._no_fit = {u: ts for u, ts in list(self._no_fit.items()) if now - ts < NO_FIT_SECONDS}
-            self.scanned.save()
+            if not self.sandbox:  # a sandbox run's 'scanned users expiry days' must not decide who a real run forgets
+                # entries past their expiry are never looked at again: drop them so the file and memory don't grow for ever
+                cutoff, now = time.time() - rules.scanned_expiry_days * DAY, time.time()
+                with self.scanned.lock:
+                    self.scanned.data = {u: ts for u, ts in self.scanned.data.items() if ts > cutoff}
+                # list() first: other accounts' threads add to this dict while it's being gone through
+                self._no_fit = {u: ts for u, ts in list(self._no_fit.items()) if now - ts < NO_FIT_SECONDS}
+                self.scanned.save()
             self.rolimons.save_cache()
-            log.info(f"[{name}] Cycle finished: {sum(stats.values())}/{total} traders checked, {sent_cycle} sent "
+            log.info(f"[{name}] Cycle finished: {sum(stats.values())}/{total} traders checked, {sent_cycle} {sent} "
                      f"({_summary(stats)}).")
             if sent_cycle == 0 and not self.stop_event.is_set():
-                self._set(name, f"No trades this cycle (sent {sent_run} this run). Looking again in {IDLE_SECONDS // 60} min.")
+                self._set(name, f"No trades this cycle ({sent} {sent_run} this run). Looking again in {IDLE_SECONDS // 60} min.")
                 self.stop_event.wait(IDLE_SECONDS)
 
     def _values_stale(self, name, part):
@@ -501,25 +529,56 @@ class Bot:
         mine = client.tradable_items(client.user_id) if mine is None else mine
         held = rules.held_back(mine)
         pairs = [(i, items.get(i["asset_id"])) for i in mine]
-        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it, held)]
+        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it, held) and not self._held_rising(client, rules, it)]
         return (engine.build_offers(rules, pairs) if pairs else {}), len(pairs)
+
+    def _held_rising(self, client, rules, item):
+        """Whether 'hold rising items' keeps this item of yours out of trades (said in the log once every few
+        hours per item). Items you listed to trade away first or to focus on are never kept: your list wins."""
+        if not rules.hold_rising or item.asset_id in rules.give_first:
+            return False
+        why = self.sales.rising(client, item, rules)
+        if why and time.time() - self._skip_logged.get(("hold", item.asset_id), 0) >= SKIP_LOG_SECONDS:
+            log.info(f"Keeping your {item.name}: it looks set to rise ({why}).")
+            self._skip_logged[("hold", item.asset_id)] = time.time()
+        return bool(why)
 
     def _pick_clean(self, client, rules, offers, pairs, requested, kinds=None):
         """pick_trade, re-picking without any asked-for item whose sales say no. An item that's a small part of
         what you'd get ('small item share pct') is judged leniently: its sales rate doesn't matter and its
         cheapest listing has a lower bar. Sales are only looked up for items in a candidate trade, so most
         inventories cost no extra calls. Trades giving away an item from 'items to trade away first' or a
-        focus list are looked for before any other."""
-        if rules.give_first:
-            first = engine.offers_giving(offers, rules.give_first)
-            t = self._pick_clean_from(client, rules, first, pairs, requested, kinds) if first else None
+        focus list are looked for before any other; within each of those, a downgrade asking for an item that
+        looks set to rise comes first ('ask for rising items first')."""
+        first = engine.offers_giving(offers, rules.give_first) if rules.give_first else None
+        rising = rules.ask_rising and "downgrade" in (kinds or rules.kinds)
+        for index in ([first] if first else []) + [offers]:
+            t = ((self._pick_rising(client, rules, index, pairs, requested) if rising else None)
+                 or self._pick_clean_from(client, rules, index, pairs, requested, kinds))
             if t is not None:
                 return t
-        return self._pick_clean_from(client, rules, offers, pairs, requested, kinds)
+        return None
 
-    def _pick_clean_from(self, client, rules, offers, pairs, requested, kinds):
+    def _pick_rising(self, client, rules, offers, pairs, requested):
+        """A downgrade asking for at least one of their items that looks set to rise, or None. Rolimons' numbers
+        pick the hopefuls for free; sales are only looked up for the ones in a trade that fits (which any trade's
+        items get anyway), and a hopeful whose sales say otherwise is dropped and the pick made again."""
+        hopefuls = {it.asset_id for _, it in pairs if rules.could_rise(it)}
+        for _ in range(3):
+            t = self._pick_clean_from(client, rules, offers, pairs, requested, ("downgrade",), hopefuls) if hopefuls else None
+            if t is None:
+                return None
+            got = [it for _, it in t.get.pairs if it.asset_id in hopefuls]
+            found = next(((it, why) for it in got if (why := self.sales.rising(client, it, rules))), None)
+            if found:
+                log.info(f"Picked a downgrade asking for {found[0].name}: it looks set to rise ({found[1]}).")
+                return t
+            hopefuls -= {it.asset_id for it in got}
+        return None
+
+    def _pick_clean_from(self, client, rules, offers, pairs, requested, kinds, want=None):
         for _ in range(4):
-            t = engine.pick_trade(rules, offers, pairs, requested, kinds=kinds) if pairs else None
+            t = engine.pick_trade(rules, offers, pairs, requested, kinds=kinds, want=want) if pairs else None
             if t is None:
                 return None
             bad = {}
@@ -574,7 +633,8 @@ class Bot:
         if not pool:
             return list(out), ad_note + "no item's owners could fit your offers"
         if not cloud.private():  # private mode: only the owner lists already saved on this PC are used
-            self._status(name, f"Getting who owns {len(pool)} of the items you may ask for from the RoliTrade server...")
+            self._status(name, f"Getting who owns {len(pool)} of the items you may ask for from the RoliTrade server...",
+                         doing="finding")
             self.owners.sync(cloud.Cloud(), pool)
         holders = [(u, since) for u, since in self.owners.holders(pool).items() if fresh(u)]
         random.shuffle(holders)  # not most-held first: those are mostly rich collectors your user filters rule out
@@ -727,7 +787,7 @@ class Bot:
                     if s["account_id"] == account_id and s["type"] == "completed"}
 
     def _scanned_recently(self, user_id, rules, accepters):
-        if time.time() - self._no_fit.get(user_id, 0) < NO_FIT_SECONDS:
+        if time.time() - self._no_fit.get(user_id, 0) < NO_FIT_SECONDS or user_id in self._sandbox_seen:
             return True
         days = rules.scanned_expiry_days
         if user_id in accepters:
@@ -769,7 +829,7 @@ class Bot:
                 raise
             except RobloxError as e:
                 log.warning(f"Skipping user {their_id}: {e}")
-                self._no_fit[their_id] = time.time()  # not asked again every cycle
+                self._pass_over(their_id)  # not asked again every cycle
                 return None, "couldn't be read", None
             why = None if can_trade else "can't be traded with"
         t = None
@@ -795,7 +855,7 @@ class Bot:
                 if t is None:
                     why = "had no trade inside your bands"
             if why is not None:
-                self._no_fit[their_id] = time.time()
+                self._pass_over(their_id)
                 return None, why, None
         if why:
             self._mark_scanned(their_id)
@@ -803,8 +863,20 @@ class Bot:
         return t, None, info  # marked scanned by the caller once the trade has really gone out
 
     def _mark_scanned(self, their_id):
+        """Not looked at again for 'scanned users expiry days'. A sandbox run only moves on from them itself:
+        who its settings rule out says nothing about the settings a later run uses."""
+        if self.sandbox:
+            self._sandbox_seen.add(their_id)
+            return
         with self.scanned.lock:
             self.scanned.data[their_id] = time.time()
+
+    def _pass_over(self, their_id):
+        """Not looked at again for NO_FIT_SECONDS (in a sandbox run: for the rest of that run only)."""
+        if self.sandbox:
+            self._sandbox_seen.add(their_id)
+        else:
+            self._no_fit[their_id] = time.time()
 
     def _load_shared(self, rules, ids):
         """Ask the server for its Rolimons info on these traders (sending the lookups this bot made since last time).
@@ -877,7 +949,14 @@ class Bot:
         return out
 
     def _send(self, client, name, rules, their_id, their_name, t):
-        """'sent', 'failed', or 'capped' (Roblox refused with a rate limit, usually the daily cap)."""
+        """'sent', 'failed', or 'capped' (Roblox refused with a rate limit, usually the daily cap).
+        In a sandbox run the trade is kept for the Sandbox page instead of going to Roblox ('sent')."""
+        if self.sandbox:
+            rec = self._record("sandbox", client, name, None, their_id, their_name, t.give.pairs, t.get.pairs,
+                               (t.kind, t.gain_pct), give_robux=rules.flat_robux, via=t.via)
+            self._set(name, f"Sandbox: would send {t.kind} to {rec['partner_name']}{' (matched to their trade ad)' if t.via else ''}: "
+                            f"{_names(rec['give'])} for {_names(rec['get'])} ({t.gain_pct:+.1f}%)", doing="sending")
+            return "sent"
         try:
             trade_id = client.send_trade(their_id, [i["ciid"] for i, _ in t.give.pairs],
                                          [i["ciid"] for i, _ in t.get.pairs], give_robux=rules.flat_robux)
@@ -903,7 +982,7 @@ class Bot:
         rec = self._record("sent", client, name, trade_id, their_id, their_name, t.give.pairs, t.get.pairs,
                            (t.kind, t.gain_pct), give_robux=rules.flat_robux, via=t.via)
         self._set(name, f"Sent {t.kind} to {rec['partner_name']}{' (matched to their trade ad)' if t.via else ''}: "
-                        f"{_names(rec['give'])} for {_names(rec['get'])} ({t.gain_pct:+.1f}%)")
+                        f"{_names(rec['give'])} for {_names(rec['get'])} ({t.gain_pct:+.1f}%)", doing="sending")
         return "sent"
 
     # ---- inbound and completed trades ----
@@ -1449,6 +1528,8 @@ class Bot:
             why = "it asks for a copy your NFT list keeps"
         elif any(it is not None and rules.kept_by_worth(it) for _, it in _pairs(d["mine"]["items"], cache.items)):
             why = "it asks for an item your 'never offer' value limits keep"
+        elif any(it is not None and self._held_rising(client, rules, it) for _, it in _pairs(d["mine"]["items"], cache.items)):
+            why = "it asks for an item of yours that looks set to rise"
         elif notes:
             why = "an item you'd get may be inflated"
         else:
@@ -1628,6 +1709,9 @@ class Bot:
             "give_worth": sum(i.worth for _, i in give_pairs if i), "get_worth": sum(i.worth for _, i in get_pairs if i),
             "give_robux": give_robux, "get_robux": get_robux,
         }
+        if typ == "sandbox":  # a would-be send: for the Sandbox page only, never part of your history
+            self.sandbox_trades.append(rec)
+            return rec
         with self.activity.lock:
             self.activity.data.append(rec)
             others = [r for r in self.activity.data if r["type"] != "completed"]

@@ -19,6 +19,17 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
 ## Features
 
 ### NEW!
+- **Sandbox mode.** The new Sandbox tab runs the bot with your real settings and accounts but sends nothing, and
+  lists every trade it would have sent. See what a setting does before it costs you a trade: nothing is sent,
+  countered, accepted or cancelled, and it uses none of your daily cap.
+- **Rising items.** Keeps your items that look set to rise in value (RAP above value and not projected, or RAP just under it while
+  most recent sales pushed its RAP up) out of trades, and in downgrades asks for the other trader's rising items
+  first.
+- **RAP-below-value limit.** Never asks for an item whose RAP sits more than a set number of Robux under its value
+  (2,000 by default), on top of the % limit.
+- **Value and RAP on every trade card**, each behind its own mark, the way trading extensions show them.
+- **Discord Rich Presence**, off until you turn it on. Shows that you're using RoliTrade, what the bot is doing in
+  a few words and how many trades it sent today. Never your account, your items or who you trade with.
 - **Anti-double trade**, tired of the double trade scam, where someone sends a big win with Robux on it
   plus a big loss, then spends the Robux so only the loss can still be accepted? While on, the bot pauses
   everything else, and snipes the big win the moment it arrives before the scammer can send away their robux! 
@@ -129,6 +140,11 @@ from the bot's next cycle. Hover the `?` next to a setting to see what it does, 
   - your settings (without your Discord webhook), your custom item values and your completed trades, so a
     reinstall can restore them. Trade records name your Roblox account and your trade partner.
   - while Accept Radar is on, the Roblox user ids of people who accepted your bot's trades
+- **Discord Rich Presence is off unless you turn it on** (RoliTrade asks once). While on, it hands the Discord app
+  on your PC only this: that you're using RoliTrade, one of five fixed phrases for what the bot is doing (idle,
+  looking for traders, sending trades, checking inbounds, testing in sandbox mode), how many trades it sent in the
+  last 24 hours, and how long it has been open. Nothing about your Roblox account, your items or your trade
+  partners, and nothing goes to the RoliTrade server. You can read it in `source/presence.py`.
 
 All of this is open: you can read exactly what is sent in `source/cloud.py`.
 
