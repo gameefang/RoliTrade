@@ -156,7 +156,7 @@ class Bot:
         self.types = JsonStore("asset_types.json", {})       # {asset_id: assetTypeId}
         self.values = JsonStore("value_watch.json", {})      # {account_id: {asset_id: [value, projected]}}
         self.seen = JsonStore("seen_trades.json", {})        # {account_id: {inbound, notified, completed: [trade ids]}}
-        self.sales = SalesChecker(log)                       # projected / possibly-inflated verdicts, cached
+        self.sales = SalesChecker(log, self.rolimons)        # projected / possibly-inflated verdicts, cached
         self.owners = OwnerIndex(log)                        # who owns the items you may ask for, cached
         self.prompts = twostep.CodePrompts()                 # 2-step codes waiting to be typed on the dashboard
         self.codes = twostep.AuthenticatorCodes()            # 2-step codes made from saved secrets
@@ -529,15 +529,15 @@ class Bot:
         mine = client.tradable_items(client.user_id) if mine is None else mine
         held = rules.held_back(mine)
         pairs = [(i, items.get(i["asset_id"])) for i in mine]
-        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it, held) and not self._held_rising(client, rules, it)]
+        pairs = [(i, it) for i, it in pairs if rules.offerable(i, it, held) and not self._held_rising(rules, it)]
         return (engine.build_offers(rules, pairs) if pairs else {}), len(pairs)
 
-    def _held_rising(self, client, rules, item):
+    def _held_rising(self, rules, item):
         """Whether 'hold rising items' keeps this item of yours out of trades (said in the log once every few
         hours per item). Items you listed to trade away first or to focus on are never kept: your list wins."""
         if not rules.hold_rising or item.asset_id in rules.give_first:
             return False
-        why = self.sales.rising(client, item, rules)
+        why = self.sales.rising(item, rules)
         if why and time.time() - self._skip_logged.get(("hold", item.asset_id), 0) >= SKIP_LOG_SECONDS:
             log.info(f"Keeping your {item.name}: it looks set to rise ({why}).")
             self._skip_logged[("hold", item.asset_id)] = time.time()
@@ -569,7 +569,7 @@ class Bot:
             if t is None:
                 return None
             got = [it for _, it in t.get.pairs if it.asset_id in hopefuls]
-            found = next(((it, why) for it in got if (why := self.sales.rising(client, it, rules))), None)
+            found = next(((it, why) for it in got if (why := self.sales.rising(it, rules))), None)
             if found:
                 log.info(f"Picked a downgrade asking for {found[0].name}: it looks set to rise ({found[1]}).")
                 return t
@@ -1528,7 +1528,7 @@ class Bot:
             why = "it asks for a copy your NFT list keeps"
         elif any(it is not None and rules.kept_by_worth(it) for _, it in _pairs(d["mine"]["items"], cache.items)):
             why = "it asks for an item your 'never offer' value limits keep"
-        elif any(it is not None and self._held_rising(client, rules, it) for _, it in _pairs(d["mine"]["items"], cache.items)):
+        elif any(it is not None and self._held_rising(rules, it) for _, it in _pairs(d["mine"]["items"], cache.items)):
             why = "it asks for an item of yours that looks set to rise"
         elif notes:
             why = "an item you'd get may be inflated"

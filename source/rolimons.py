@@ -1,5 +1,7 @@
-"""Rolimons public API: item values, player info, recent trade ads. Data from rolimons.com.
+"""Rolimons public API: item values, player info, recent trade ads; and an item's list of sales, from its
+item sales page. Data from rolimons.com.
 Your custom values (data/custom_values.json) replace Rolimons' value for the items you set them on."""
+import json
 import os
 import threading
 import time
@@ -12,6 +14,7 @@ from config import DATA_DIR, load_json, save_json
 ITEMS_URL = "https://api.rolimons.com/items/v2/itemdetails"
 PLAYER_URL = "https://api.rolimons.com/players/v1/playerinfo/{}"
 ADS_URL = "https://api.rolimons.com/tradeads/v1/getrecentads"
+ITEM_SALES_URL = "https://www.rolimons.com/itemsales/{}"
 PLAYER_CACHE_PATH = os.path.join(DATA_DIR, "playerinfo_cache.json")
 CUSTOM_VALUES_PATH = os.path.join(DATA_DIR, "custom_values.json")
 PLAYER_CACHE_SECONDS = 3600  # last-online / RAP filters use this, so keep it reasonably fresh
@@ -169,6 +172,15 @@ class Rolimons:
             with self._lock:
                 self._players[uid] = info
             return info
+
+    def item_sales(self, asset_id):
+        """An item's recent sales, oldest first, as its Rolimons item sales page lists them:
+        [(unix time, sale price, RAP before that sale)]. Raises requests.RequestException, or ValueError / KeyError /
+        TypeError if the page doesn't hold the list."""
+        r = self.s.get(ITEM_SALES_URL.format(asset_id), timeout=30)
+        r.raise_for_status()
+        d = json.JSONDecoder().raw_decode(r.text, r.text.index("{", r.text.index("var item_sales")))[0]
+        return list(zip(d["timestamp_list"], d["sale_price_list"], d["sale_rap_list"]))
 
     def save_cache(self):
         with self._lock:

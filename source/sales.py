@@ -1,4 +1,4 @@
-"""Sales-history checks on an item, from Roblox's own resale data:
+"""Sales-history checks on an item, from Roblox's own resale data (rising: from Rolimons' list of its sales):
 
 - projected: its RAP is propped up above what it really sells for now. Rolimons flags it, or its last
   few days of sales are well under RAP, or its cheapest listing is well under RAP while recent sales
@@ -9,20 +9,22 @@
 - slow seller: fewer sales per day than your minimum. Not asked for.
 - slower than your item: with 'match daily sales to your items' on, an item that sells less often
   than the slowest item you give in that trade. Not asked for (checked in bot._pick_clean).
-- rising: a valued item whose RAP is at or near its value while most of its recent sales went for more
-  than its value, so its value is likely to be raised. Yours are kept ('hold rising items'), and in
-  downgrades theirs are asked for first ('ask for rising items first').
+- rising: a valued item whose RAP is at or near its value while most of its sales in the last 24 hours
+  pushed its RAP up or went for more than its value, so its value is likely to be raised. Yours are kept
+  ('hold rising items'), and in downgrades theirs are asked for first ('ask for rising items first').
 
 A small part of a trade (bot._pick_clean decides) is judged leniently: neither sales-rate check applies,
 and its cheapest listing is held to 'small item min best price to rap ratio' instead of the usual ratio.
 
-"Recent" means the last few days that had sales, not a fixed calendar window, so a rising item is
-judged by what it sells for now rather than a month-old average.
+"Recent" means the last few days that had sales, not a fixed calendar window. Rising alone goes by the
+clock: an item's sales in the last 24 hours, so it is judged by what it sells for now.
 """
 import statistics
 import threading
 import time
 from dataclasses import dataclass
+
+import requests
 
 from roblox_api import RobloxBusy, RobloxError, VerificationRequired
 
@@ -37,7 +39,8 @@ SPIKE_RATIO = 1.5            # ... and is irregular at this many times the other
 SPIKE_MAX_VOLUME = 2         # ... on a day with this few sales (real demand moves on many sales)
 SPIKE_BASELINE = 10          # the other recent sale days compared against
 SURGE_DAYS = 2               # a RAP-only item's price over these days, against the sale days before them
-RISING_DAYS = 30             # sales older than this say nothing about an item rising now
+DAY_SALES_SECONDS = 3600     # an item's last 24 hours of sales (Rolimons) are re-read this often
+DAY_SALES_RETRY = 600        # ... or this soon after a lookup that failed
 
 
 @dataclass
@@ -57,9 +60,12 @@ class Verdict:
 
 
 class SalesChecker:
-    def __init__(self, log):
+    def __init__(self, log, rolimons):
         self.log = log
+        self.rolimons = rolimons
         self._lock = threading.Lock()
+        self._day = {}       # asset id -> (fetched at, [(ts, price, RAP before it)] of its last 24 hours, or None)
+        self._day_gate = threading.Lock()  # guards _day, held across a Rolimons sales lookup: one page at a time
         self._data = {}      # asset id -> (fetched at, (lowest listing, [(ts, price, volume)]) or None)
         self._failed = set()  # asset ids whose last sales lookup failed (their verdict is a guess)
 
@@ -132,31 +138,38 @@ class SalesChecker:
                                   f"its other recent sales ~{usual:,.0f} (RAP {item.rap:,})")
         return v
 
-    def rising(self, client, item, rules):
+    def rising(self, item, rules):
         """Why this item looks set to rise in value, or None (also when its sales can't be read). RAP above
-        value is enough by itself. Otherwise its sales are looked up if needed, but only for an item Rolimons'
-        numbers allow (rules.could_rise), so most cost nothing.
+        value is enough by itself. Otherwise its sales in the last 24 hours are looked up on Rolimons if needed,
+        but only for an item Rolimons' numbers allow (rules.could_rise), so most cost nothing.
         A sale is positive when it went for more than the RAP before it (it pushed RAP up, as a price on the
-        climb does) or for more than the item's value. Roblox gives a day's sales at that day's average price,
-        so a day's sales are judged together, against the RAP going into that day."""
+        climb does) or for more than the item's value. No sales in the last 24 hours = not rising."""
         if not rules.could_rise(item):
             return None
         if item.rap > item.value:
             return f"RAP {item.rap:,} is above its value {item.value:,}"
-        data = self._sales(client, item.asset_id)
-        if data is None:
+        sales = self._day_sales(item.asset_id)
+        if not sales:
             return None
-        rap, before = None, {}
-        for ts, p, n in reversed(data[1]):  # oldest first: every sale moves RAP a tenth of the way to its price
-            before[ts] = rap = p if rap is None else rap
-            rap = p + (rap - p) * 0.9 ** max(1, n)
-        now = time.time()
-        recent = [(p, max(1, n), before[ts]) for ts, p, n in data[1][:RECENT_SALE_DAYS] if now - ts <= RISING_DAYS * DAY]
-        sold, positive = sum(n for _, n, _ in recent), sum(n for p, n, was in recent if p > was or p > item.value)
-        if len(recent) < MIN_RECENT or positive < rules.rising_share * sold:
+        positive = sum(1 for p, was in sales if p > was or p > item.value)
+        if positive < rules.rising_share * len(sales):
             return None
-        return (f"RAP {item.rap:,} against value {item.value:,}, and {positive} of its last {sold} sales pushed its RAP up "
-                f"or went for more than its value")
+        return (f"RAP {item.rap:,} against value {item.value:,}, and {positive} of its {len(sales)} sales in the last "
+                f"24 hours pushed its RAP up or went for more than its value")
+
+    def _day_sales(self, asset_id):
+        """[(price, RAP before it)] for an item's sales in the last 24 hours, from Rolimons' list of its sales
+        (looked up if needed), or None if that can't be read."""
+        with self._day_gate:
+            hit, now = self._day.get(asset_id), time.time()
+            if not hit or now - hit[0] >= (DAY_SALES_RETRY if hit[1] is None else DAY_SALES_SECONDS):
+                try:
+                    sales = [s for s in self.rolimons.item_sales(asset_id) if now - s[0] <= DAY]
+                except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+                    self.log.warning(f"Couldn't load Rolimons sales for item {asset_id} (not counted as rising): {e}")
+                    sales = None
+                hit = self._day[asset_id] = (now, sales)
+        return hit[1] and [(p, was) for ts, p, was in hit[1] if now - ts <= DAY]
 
     def market(self, client, item):
         """An item's recent market, looking its sales up if needed: {"recent": median price of its last few sale

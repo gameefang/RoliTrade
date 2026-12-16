@@ -23,7 +23,7 @@ Starring this repo would mean alot to me! I will continue to update this bot if 
   lists every trade it would have sent. See what a setting does before it costs you a trade: nothing is sent,
   countered, accepted or cancelled, and it uses none of your daily cap.
 - **Rising items.** Keeps your items that look set to rise in value (RAP above value and not projected, or RAP just under it while
-  most recent sales pushed its RAP up) out of trades, and in downgrades asks for the other trader's rising items
+  most of its sales in the last 24 hours pushed its RAP up) out of trades, and in downgrades asks for the other trader's rising items
   first.
 - **RAP-below-value limit.** Never asks for an item whose RAP sits more than a set number of Robux under its value
   (2,000 by default), on top of the % limit.

@@ -355,7 +355,7 @@ class Rules:
     def could_rise(self, item):
         """Whether Rolimons' numbers allow this item to be rising: valued, not projected (its RAP above value is
         the projection, not a raise on the way), RAP above or near its value. With RAP above value it is; at or
-        under it, its recent sales decide (sales.SalesChecker.rising). Never an item with a custom value: that
+        under it, its sales in the last 24 hours decide (sales.SalesChecker.rising). Never an item with a custom value: that
         value is your own call, so sales above it say nothing about Rolimons raising it (and an item you priced
         low to move would otherwise be the one kept)."""
         return item.valued and not item.custom and not item.projected and item.rap >= item.value - self.rising_gap
