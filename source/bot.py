@@ -32,6 +32,7 @@ NO_FIT_SECONDS = 24 * 3600   # someone checked with no trade that fits is passed
 
 IDLE_SECONDS = 120           # wait when a cycle found nobody to trade
 CAP_RETRY_SECONDS = 3600     # wait after Roblox refuses a send or counter with 429
+INVALID_ITEMS = 26           # Roblox's error code for a trade naming items a side doesn't have (fieldData lists them)
 INBOUND_POLL_SECONDS = 60    # how often inbound and completed trades are checked
 HUNT_POLL_SECONDS = 1        # anti-double trade: how often the inbound list is read (doubled, up to 30, when Roblox says 429)
 HUNT_RECHECK_SECONDS = 30    # anti-double trade: how often the settings are re-read, so turning it off is noticed
@@ -459,7 +460,12 @@ class Bot:
                     break  # re-check the cap at the top of the loop
                 if result != "sent":
                     stats["send failed"] += 1
-                    self._no_fit[their_id] = time.time()  # tried again tomorrow, not written off for days
+                    if result == "stale":
+                        built_at = 0  # your offers are rebuilt from your inventory before the next trader
+                    else:
+                        self._no_fit[their_id] = time.time()  # tried again tomorrow, not written off for days
+                    # spaced like any send: Roblox answers a burst of refused sends with 429, which reads as the daily cap
+                    self.stop_event.wait(rules.send_delay)
                     continue
                 self._mark_scanned(their_id)
                 self.scanned.save()  # so a crash right after can't have them sent a second trade
@@ -949,8 +955,9 @@ class Bot:
         return out
 
     def _send(self, client, name, rules, their_id, their_name, t):
-        """'sent', 'failed', or 'capped' (Roblox refused with a rate limit, usually the daily cap).
-        In a sandbox run the trade is kept for the Sandbox page instead of going to Roblox ('sent')."""
+        """'sent', 'failed', 'stale' (failed because you no longer own an item it offered: a trade of yours
+        went through since your inventory was read), or 'capped' (Roblox refused with a rate limit, usually the
+        daily cap). In a sandbox run the trade is kept for the Sandbox page instead of going to Roblox ('sent')."""
         if self.sandbox:
             rec = self._record("sandbox", client, name, None, their_id, their_name, t.give.pairs, t.get.pairs,
                                (t.kind, t.gain_pct), give_robux=rules.flat_robux, via=t.via)
@@ -977,6 +984,10 @@ class Bot:
         except VerificationRequired:
             raise
         except RobloxError as e:
+            invalid = {c for err in e.errors if err.get("code") == INVALID_ITEMS for c in err.get("fieldData") or []}
+            if invalid & {i["ciid"] for i, _ in t.give.pairs}:
+                log.info(f"[{name}] Send to {their_id} failed: you no longer own an item it offered. Re-reading your inventory.")
+                return "stale"
             log.warning(f"[{name}] Send to {their_id} failed: {e}")
             return "failed"
         rec = self._record("sent", client, name, trade_id, their_id, their_name, t.give.pairs, t.get.pairs,

@@ -13,9 +13,10 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 
 
 class RobloxError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, errors=()):
         super().__init__(message)
         self.status = status  # HTTP status code, when Roblox answered with an error
+        self.errors = errors  # ... and the errors it listed: [{code, message, field, fieldData}]
 
 
 class VerificationRequired(RobloxError):
@@ -121,7 +122,11 @@ class RobloxClient:
             if r.status_code == 401:
                 raise RobloxError("Cookie is invalid or expired. Sign in again on the Accounts page.")
             if not r.ok:
-                raise RobloxError(f"{method} {url} -> {r.status_code}: {r.text[:300]}", r.status_code)
+                try:
+                    errors = [e for e in r.json()["errors"] if isinstance(e, dict)]
+                except (ValueError, KeyError, TypeError):
+                    errors = []
+                raise RobloxError(f"{method} {url} -> {r.status_code}: {r.text[:300]}", r.status_code, errors)
             return r.json() if r.content else {}
         raise RobloxBusy(f"{method} {url} kept failing (rate limited or server errors)")
 
